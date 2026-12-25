@@ -20,7 +20,7 @@ const silkscreen = Silkscreen({
 });
 
 export const metadata: Metadata = {
-  title: "CollabDraw — sketch it together, live",
+  title: "CollabDraw",
   description:
     "A free whiteboard for teams. Open a room, share a five-letter code, and draw diagrams, flows and wireframes together in real time.",
 };
