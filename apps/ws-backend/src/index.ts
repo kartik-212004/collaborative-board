@@ -7,7 +7,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { type ClientMessage, type ServerMessage, parseClientMessage } from "./protocol.js";
 import { type Connection, type Room, flushAllRooms, getRoom, leaveRoom, roomStats } from "./rooms.js";
 
-const PORT = Number(process.env.WEBSOCKET_PORT) || 8080;
+// Render injects PORT and scans that port. Local runs still use WEBSOCKET_PORT.
+const PORT = Number(process.env.PORT || process.env.WEBSOCKET_PORT) || 8080;
 const SECRET_KEY = process.env.SECRET_KEY;
 const HEARTBEAT_MS = 30_000;
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
@@ -186,8 +187,8 @@ const heartbeat = setInterval(() => {
   }
 }, HEARTBEAT_MS);
 
-server.listen(PORT, () => {
-  console.log(`WebSocket server listening on :${PORT}`);
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`WebSocket server listening on 0.0.0.0:${PORT}`);
 });
 
 // Render spins idle free instances down; pinging the public URL keeps this one warm.

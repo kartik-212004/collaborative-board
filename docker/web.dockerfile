@@ -15,4 +15,4 @@ RUN pnpm --filter web build
 
 EXPOSE 3000
 
-CMD ["pnpm", "--filter", "web", "start"]
+CMD ["sh", "-c", "pnpm --filter web exec next start --hostname 0.0.0.0 --port ${PORT:-3000}"]

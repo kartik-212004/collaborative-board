@@ -14,4 +14,4 @@ RUN pnpm --filter ws-backend build
 
 EXPOSE 8080
 
-CMD ["pnpm", "--filter", "ws-backend", "exec", "node", "dist/index.js"]
+CMD ["node", "apps/ws-backend/dist/index.js"]
