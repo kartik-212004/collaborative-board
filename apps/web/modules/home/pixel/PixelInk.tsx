@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { hash2, useReducedMotion } from "./useReducedMotion";
 
@@ -14,6 +14,8 @@ interface PixelInkProps {
   flash?: string;
   cursor?: { name: string; color: string };
   onDone?: () => void;
+  /** Draw the finished word immediately, with no paint-in. */
+  instant?: boolean;
 }
 
 interface Cell {
@@ -85,6 +87,7 @@ export function PixelInk({
   flash = "#5CC8FF",
   cursor,
   onDone,
+  instant = false,
 }: PixelInkProps) {
   const wrapRef = useRef<HTMLSpanElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
@@ -92,6 +95,7 @@ export function PixelInk({
   const cursorRef = useRef<HTMLSpanElement>(null);
   const onDoneRef = useRef(onDone);
   const reduced = useReducedMotion();
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     onDoneRef.current = onDone;
@@ -179,6 +183,7 @@ export function PixelInk({
       const sweepDone = elapsed >= duration + POP_MS;
       if (sweepDone && !finished) {
         finished = true;
+        setReady(true);
         if (cursorRef.current) cursorRef.current.style.opacity = "0";
         onDoneRef.current?.();
       }
@@ -215,9 +220,10 @@ export function PixelInk({
       if (disposed) return;
       layout();
       resize.observe(textEl);
-      if (reduced) {
+      if (reduced || instant) {
         finished = true;
         draw(0);
+        setReady(true);
         onDoneRef.current?.();
         return;
       }
@@ -234,11 +240,11 @@ export function PixelInk({
       wrap.removeEventListener("pointermove", onMove);
       wrap.removeEventListener("pointerleave", onLeave);
     };
-  }, [text, delay, duration, ink, flash, reduced]);
+  }, [text, delay, duration, ink, flash, reduced, instant]);
 
   return (
     <span ref={wrapRef} className="relative inline-block">
-      <span ref={textRef} className="inline-block text-transparent">
+      <span ref={textRef} className={`inline-block ${ready ? "text-transparent" : ""}`}>
         {text}
       </span>
       <canvas ref={canvasRef} className="pointer-events-none absolute" aria-hidden="true" />

@@ -81,6 +81,16 @@
   .pixel-render {
     image-rendering: pixelated;
   }
+
+  /* Stepped sky frame around the landing board. */
+  .pixel-board-frame {
+    padding: 4px;
+    border-radius: 18px;
+    background-color: #1e88d6;
+    background-image: repeating-conic-gradient(#5cc8ff 0% 25%, #1e88d6 0% 50%);
+    background-size: 4px 4px;
+    box-shadow: 3px 3px 0 #0a1626;
+  }
 }
 
 @layer base {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { useGSAP } from "@gsap/react";
 import { gsap } from "gsap";
@@ -140,22 +140,11 @@ const island =
 
 export function ProductReplay() {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(1);
   const [tool, setTool] = useState<ReplayTool>("select");
   const [bobHere, setBobHere] = useState(false);
   const [messages, setMessages] = useState(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [toast, setToast] = useState(false);
-
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver(([entry]) =>
-      setScale((entry?.contentRect.width ?? STAGE_W) / STAGE_W)
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   useGSAP(
     () => {
@@ -164,6 +153,7 @@ export function ProductReplay() {
       mm.add("(prefers-reduced-motion: reduce)", () => {
         setBobHere(true);
         setMessages(CHAT.length);
+        setChatOpen(true);
       });
 
       mm.add("(prefers-reduced-motion: no-preference)", () => {
@@ -183,7 +173,6 @@ export function ProductReplay() {
         const tl = gsap.timeline({
           repeat: -1,
           repeatDelay: 0.6,
-          paused: true,
           onStart: reset,
           onRepeat: reset,
         });
@@ -304,10 +293,11 @@ export function ProductReplay() {
 
         const st = ScrollTrigger.create({
           trigger: rootRef.current,
-          start: "top 85%",
+          start: "top bottom",
           end: "bottom top",
           onToggle: (self) => (self.isActive ? tl.play() : tl.pause()),
         });
+        if (st.isActive) tl.play();
 
         return () => {
           st.kill();
@@ -319,200 +309,207 @@ export function ProductReplay() {
   );
 
   return (
-    <div
-      ref={rootRef}
-      className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border border-[#D6E8F5] bg-[#FBFCFD] shadow-[0_50px_120px_-50px_rgba(30,136,214,0.55),0_2px_0_rgba(10,22,38,0.04)]">
+    <div className="pixel-board-frame relative w-full">
       <div
-        className="absolute top-0 left-0 origin-top-left text-night select-none"
-        style={{ width: STAGE_W, height: STAGE_H, transform: `scale(${scale})` }}>
+        ref={rootRef}
+        className="[container-type:inline-size] relative aspect-[16/9] w-full overflow-hidden rounded-[14px] bg-[#FBFCFD]">
         <div
-          className="absolute inset-0"
-          style={{
-            backgroundImage: "radial-gradient(rgba(10,22,38,0.14) 1px, transparent 1.2px)",
-            backgroundSize: "22px 22px",
-          }}
-        />
+          className="absolute top-0 left-0 origin-top-left text-night select-none"
+          style={{ width: STAGE_W, height: STAGE_H, transform: `scale(calc(100cqw / ${STAGE_W}px))` }}>
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundImage: "radial-gradient(rgba(10,22,38,0.14) 1px, transparent 1.2px)",
+              backgroundSize: "22px 22px",
+            }}
+          />
 
-        <svg
-          viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
-          className="absolute inset-0 h-full w-full"
-          role="img"
-          aria-label="Two people drawing a sign-in flow together on a CollabDraw board">
-          <g className="rp-drawing" fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2">
-            <rect
-              className="rp-rect"
-              x={RECT.x}
-              y={RECT.y}
-              width={RECT.w}
-              height={RECT.h}
-              rx="10"
-              stroke={INK}
-            />
-            <polygon className="rp-diamond" points={diamondPoints(DIAMOND.w, DIAMOND.h)} stroke="#F08C00" />
-            <ellipse
-              className="rp-ellipse"
-              cx={ELLIPSE.x + ELLIPSE.w / 2}
-              cy={ELLIPSE.y + ELLIPSE.h / 2}
-              rx={ELLIPSE.w / 2}
-              ry={ELLIPSE.h / 2}
-              stroke={INK}
-            />
-            {ARROWS.map((a, i) => (
-              <g key={i} stroke={YOU}>
-                <line className={`rp-shaft-${i}`} x1={a.x1} y1={a.y} x2={a.x2} y2={a.y} />
-                <path
-                  className={`rp-head-${i}`}
-                  d="M-11 -7 L0 0 L-11 7"
-                  transform={`translate(${a.x2} ${a.y})`}
-                />
-              </g>
-            ))}
-
+          <svg
+            viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
+            className="absolute inset-0 h-full w-full"
+            role="img"
+            aria-label="Two people drawing a sign-in flow together on a CollabDraw board">
             <g
-              fill={INK}
-              stroke="none"
-              fontSize="20"
-              fontWeight="600"
-              textAnchor="middle"
-              style={{ fontFamily: "var(--font-bricolage), sans-serif" }}>
-              <text className="rp-label rp-label-rect" x={RECT.x + RECT.w / 2} y={RECT.y + RECT.h / 2 + 7}>
-                Sign in
-              </text>
-              <text
-                className="rp-label rp-label-diamond"
-                x={DIAMOND.x + DIAMOND.w / 2}
-                y={DIAMOND.y + DIAMOND.h / 2 + 7}
-                fill="#C76A00">
-                Valid?
-              </text>
-              <text
-                className="rp-label rp-label-ellipse"
-                x={ELLIPSE.x + ELLIPSE.w / 2}
-                y={ELLIPSE.y + ELLIPSE.h / 2 + 7}>
-                Board
-              </text>
+              className="rp-drawing"
+              fill="none"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="2">
+              <rect
+                className="rp-rect"
+                x={RECT.x}
+                y={RECT.y}
+                width={RECT.w}
+                height={RECT.h}
+                rx="10"
+                stroke={INK}
+              />
+              <polygon className="rp-diamond" points={diamondPoints(DIAMOND.w, DIAMOND.h)} stroke="#F08C00" />
+              <ellipse
+                className="rp-ellipse"
+                cx={ELLIPSE.x + ELLIPSE.w / 2}
+                cy={ELLIPSE.y + ELLIPSE.h / 2}
+                rx={ELLIPSE.w / 2}
+                ry={ELLIPSE.h / 2}
+                stroke={INK}
+              />
+              {ARROWS.map((a, i) => (
+                <g key={i} stroke={YOU}>
+                  <line className={`rp-shaft-${i}`} x1={a.x1} y1={a.y} x2={a.x2} y2={a.y} />
+                  <path
+                    className={`rp-head-${i}`}
+                    d="M-11 -7 L0 0 L-11 7"
+                    transform={`translate(${a.x2} ${a.y})`}
+                  />
+                </g>
+              ))}
+
+              <g
+                fill={INK}
+                stroke="none"
+                fontSize="20"
+                fontWeight="600"
+                textAnchor="middle"
+                style={{ fontFamily: "var(--font-bricolage), sans-serif" }}>
+                <text className="rp-label rp-label-rect" x={RECT.x + RECT.w / 2} y={RECT.y + RECT.h / 2 + 7}>
+                  Sign in
+                </text>
+                <text
+                  className="rp-label rp-label-diamond"
+                  x={DIAMOND.x + DIAMOND.w / 2}
+                  y={DIAMOND.y + DIAMOND.h / 2 + 7}
+                  fill="#C76A00">
+                  Valid?
+                </text>
+                <text
+                  className="rp-label rp-label-ellipse"
+                  x={ELLIPSE.x + ELLIPSE.w / 2}
+                  y={ELLIPSE.y + ELLIPSE.h / 2 + 7}>
+                  Board
+                </text>
+              </g>
+
+              <Selection className="rp-sel-rect" box={RECT} color={YOU} />
+              <Selection className="rp-sel-diamond" box={DIAMOND} color={BOB_SELECTION} />
+              <Selection className="rp-sel-ellipse" box={ELLIPSE} color={YOU} />
             </g>
+          </svg>
 
-            <Selection className="rp-sel-rect" box={RECT} color={YOU} />
-            <Selection className="rp-sel-diamond" box={DIAMOND} color={BOB_SELECTION} />
-            <Selection className="rp-sel-ellipse" box={ELLIPSE} color={YOU} />
-          </g>
-        </svg>
-
-        {/* Room chrome, same layout as the real room. */}
-        <div className={`${island} absolute top-4 left-4 flex h-10 w-10 items-center justify-center`}>
-          <Menu className="h-[18px] w-[18px]" strokeWidth={1.75} />
-        </div>
-
-        <div className={`${island} absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 p-1`}>
-          {TOOLBAR.map(({ id, icon: Icon }, i) => (
-            <div key={id} className="flex items-center">
-              {i === 2 && <div className="mx-1 h-5 w-px bg-[#E1E8EF]" />}
-              <span
-                className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 ${
-                  tool === id ? "bg-sky text-night" : "text-night"
-                }`}>
-                <Icon className="h-[18px] w-[18px]" strokeWidth={tool === id ? 2.25 : 1.75} />
-                {i > 0 && (
-                  <span
-                    className={`absolute right-1 bottom-0.5 text-[9px] leading-none ${tool === id ? "text-night/70" : "text-[#5E7083]"}`}>
-                    {i === 9 ? 0 : i}
-                  </span>
-                )}
-              </span>
-            </div>
-          ))}
-        </div>
-
-        <div className="absolute top-4 right-4 flex items-center gap-2">
-          <div className="flex -space-x-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-sky text-[11px] font-semibold ring-2 ring-[#FBFCFD]">
-              K
-            </span>
-            <span
-              className={`flex h-8 w-8 items-center justify-center rounded-full bg-sun text-[11px] font-semibold ring-2 ring-[#FBFCFD] transition-all duration-300 ${
-                bobHere ? "scale-100 opacity-100" : "scale-50 opacity-0"
-              }`}>
-              B
-            </span>
+          {/* Room chrome, same layout as the real room. */}
+          <div className={`${island} absolute top-4 left-4 flex h-10 w-10 items-center justify-center`}>
+            <Menu className="h-[18px] w-[18px]" strokeWidth={1.75} />
           </div>
-          <span className="flex h-10 items-center gap-2 rounded-xl bg-sky px-4 text-sm font-semibold">
-            <Users className="h-4 w-4" /> Share
-          </span>
-          <span
-            className={`${chatOpen ? "bg-[#EDF2F7]" : ""} ${island} relative flex h-10 w-10 items-center justify-center`}>
-            <MessageCircle className="h-[18px] w-[18px]" strokeWidth={1.75} />
-            {messages > 0 && !chatOpen && (
-              <span className="absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-sky px-1 text-[10px] font-bold">
-                {messages}
-              </span>
-            )}
-          </span>
-        </div>
 
-        <div
-          className={`${island} absolute top-[72px] right-4 bottom-4 flex w-[290px] flex-col transition-[opacity,transform] duration-300 ease-out ${
-            chatOpen ? "translate-x-0 opacity-100" : "translate-x-6 opacity-0"
-          }`}>
-          <div className="flex items-center justify-between border-b border-[#E1E8EF] px-4 py-3">
-            <span className="font-display text-[15px] font-semibold">Room chat</span>
-            <X className="h-4 w-4 text-[#5E7083]" />
-          </div>
-          <div className="flex flex-1 flex-col justify-end gap-3 p-4">
-            {CHAT.slice(0, messages).map((m) => (
-              <div key={m.text} className={`flex flex-col gap-1 ${m.own ? "items-end" : "items-start"}`}>
-                <span className="text-[11px] text-[#5E7083]">{m.from}</span>
+          <div className={`${island} absolute top-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 p-1`}>
+            {TOOLBAR.map(({ id, icon: Icon }, i) => (
+              <div key={id} className="flex items-center">
+                {i === 2 && <div className="mx-1 h-5 w-px bg-[#E1E8EF]" />}
                 <span
-                  className={`max-w-[85%] rounded-2xl px-3 py-2 text-[13px] leading-snug ${
-                    m.own ? "rounded-br-md bg-sky-deep text-white" : "rounded-bl-md bg-[#F1F5F9]"
+                  className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 ${
+                    tool === id ? "bg-sky text-night" : "text-night"
                   }`}>
-                  {m.text}
+                  <Icon className="h-[18px] w-[18px]" strokeWidth={tool === id ? 2.25 : 1.75} />
+                  {i > 0 && (
+                    <span
+                      className={`absolute right-1 bottom-0.5 text-[9px] leading-none ${tool === id ? "text-night/70" : "text-[#5E7083]"}`}>
+                      {i === 9 ? 0 : i}
+                    </span>
+                  )}
                 </span>
               </div>
             ))}
           </div>
-          <div className="m-3 mt-0 flex items-center gap-2 rounded-lg border border-[#E1E8EF] bg-[#FBFCFD] py-2 pr-2 pl-3 text-[13px] text-[#5E7083]">
-            <span className="flex-1">Message the room</span>
-            <SendHorizontal className="h-4 w-4" />
-          </div>
-        </div>
 
-        <div className="absolute bottom-4 left-4 flex items-center gap-2">
-          <div className={`${island} flex items-center p-1 text-[13px]`}>
-            <span className="flex h-8 w-8 items-center justify-center">
-              <Minus className="h-4 w-4" />
+          <div className="absolute top-4 right-4 flex items-center gap-2">
+            <div className="flex -space-x-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-sky text-[11px] font-semibold ring-2 ring-[#FBFCFD]">
+                K
+              </span>
+              <span
+                className={`flex h-8 w-8 items-center justify-center rounded-full bg-sun text-[11px] font-semibold ring-2 ring-[#FBFCFD] transition-all duration-300 ${
+                  bobHere ? "scale-100 opacity-100" : "scale-50 opacity-0"
+                }`}>
+                B
+              </span>
+            </div>
+            <span className="flex h-10 items-center gap-2 rounded-xl bg-sky px-4 text-sm font-semibold">
+              <Users className="h-4 w-4" /> Share
             </span>
-            <span className="w-12 text-center tabular-nums">100%</span>
-            <span className="flex h-8 w-8 items-center justify-center">
-              <Plus className="h-4 w-4" />
+            <span
+              className={`${chatOpen ? "bg-[#EDF2F7]" : ""} ${island} relative flex h-10 w-10 items-center justify-center`}>
+              <MessageCircle className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              {messages > 0 && !chatOpen && (
+                <span className="absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-sky px-1 text-[10px] font-bold">
+                  {messages}
+                </span>
+              )}
             </span>
           </div>
-          <div className={`${island} flex items-center p-1`}>
-            <span className="flex h-8 w-8 items-center justify-center">
-              <Undo2 className="h-4 w-4" />
-            </span>
-            <span className="flex h-8 w-8 items-center justify-center text-[#5E7083]">
-              <Redo2 className="h-4 w-4" />
-            </span>
+
+          <div
+            className={`${island} absolute top-[72px] right-4 bottom-4 flex w-[290px] flex-col transition-[opacity,transform] duration-300 ease-out ${
+              chatOpen ? "translate-x-0 opacity-100" : "translate-x-6 opacity-0"
+            }`}>
+            <div className="flex items-center justify-between border-b border-[#E1E8EF] px-4 py-3">
+              <span className="font-display text-[15px] font-semibold">Room chat</span>
+              <X className="h-4 w-4 text-[#5E7083]" />
+            </div>
+            <div className="flex flex-1 flex-col justify-end gap-3 p-4">
+              {CHAT.slice(0, messages).map((m) => (
+                <div key={m.text} className={`flex flex-col gap-1 ${m.own ? "items-end" : "items-start"}`}>
+                  <span className="text-[11px] text-[#5E7083]">{m.from}</span>
+                  <span
+                    className={`max-w-[85%] rounded-2xl px-3 py-2 text-[13px] leading-snug ${
+                      m.own ? "rounded-br-md bg-sky-deep text-white" : "rounded-bl-md bg-[#F1F5F9]"
+                    }`}>
+                    {m.text}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="m-3 mt-0 flex items-center gap-2 rounded-lg border border-[#E1E8EF] bg-[#FBFCFD] py-2 pr-2 pl-3 text-[13px] text-[#5E7083]">
+              <span className="flex-1">Message the room</span>
+              <SendHorizontal className="h-4 w-4" />
+            </div>
           </div>
-        </div>
 
-        <div
-          aria-live="polite"
-          className={`${island} absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 px-4 py-2 text-sm transition-all duration-300 ${
-            toast ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
-          }`}>
-          <span className="h-2 w-2 rounded-full bg-sun" />
-          Bob joined the room
-        </div>
+          <div className="absolute bottom-4 left-4 flex items-center gap-2">
+            <div className={`${island} flex items-center p-1 text-[13px]`}>
+              <span className="flex h-8 w-8 items-center justify-center">
+                <Minus className="h-4 w-4" />
+              </span>
+              <span className="w-12 text-center tabular-nums">100%</span>
+              <span className="flex h-8 w-8 items-center justify-center">
+                <Plus className="h-4 w-4" />
+              </span>
+            </div>
+            <div className={`${island} flex items-center p-1`}>
+              <span className="flex h-8 w-8 items-center justify-center">
+                <Undo2 className="h-4 w-4" />
+              </span>
+              <span className="flex h-8 w-8 items-center justify-center text-[#5E7083]">
+                <Redo2 className="h-4 w-4" />
+              </span>
+            </div>
+          </div>
 
-        <svg
-          viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
-          className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-          aria-hidden="true">
-          <Cursor className="rp-cursor-bob" name="Bob" color={BOB} ink="#0A1626" />
-          <Cursor className="rp-cursor-you" name="You" color={YOU} ink="#FFFFFF" />
-        </svg>
+          <div
+            aria-live="polite"
+            className={`${island} absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 px-4 py-2 text-sm transition-all duration-300 ${
+              toast ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
+            }`}>
+            <span className="h-2 w-2 rounded-full bg-sun" />
+            Bob joined the room
+          </div>
+
+          <svg
+            viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
+            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+            aria-hidden="true">
+            <Cursor className="rp-cursor-bob" name="Bob" color={BOB} ink="#0A1626" />
+            <Cursor className="rp-cursor-you" name="You" color={YOU} ink="#FFFFFF" />
+          </svg>
+        </div>
       </div>
     </div>
   );

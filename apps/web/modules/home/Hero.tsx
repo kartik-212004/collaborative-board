@@ -2,63 +2,18 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, useState } from "react";
 
-import { useGSAP } from "@gsap/react";
-import { gsap } from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
-
+import { CanvasPrompt } from "./CanvasPrompt";
 import { PaperPlane } from "./PaperPlane";
 import { ProductReplay } from "./ProductReplay";
 import { PixelField, PixelInk } from "./pixel";
 
-gsap.registerPlugin(useGSAP, ScrollTrigger);
-
 const SKY_TONES = ["rgba(92,200,255,0.3)", "rgba(92,200,255,0.17)", "rgba(92,200,255,0.08)"];
 
-function Word({ children }: { children: ReactNode }) {
-  return (
-    <span className="-mb-[0.1em] inline-block overflow-hidden pb-[0.1em] align-bottom">
-      <span className="hero-word inline-block">{children}</span>
-    </span>
-  );
-}
-
-/** Types itself out once `start` flips, with a pixel caret that keeps blinking afterwards. */
-function TypedWord({ text, start }: { text: string; start: boolean }) {
-  const [count, setCount] = useState(0);
-
-  useEffect(() => {
-    if (!start) return;
-    let typed = 0;
-    const timer = setInterval(() => {
-      typed += 1;
-      setCount(typed);
-      if (typed >= text.length) clearInterval(timer);
-    }, 120);
-    return () => clearInterval(timer);
-  }, [start, text]);
-
-  return (
-    <span className="relative inline-block" aria-label={text}>
-      <span aria-hidden="true">{text.slice(0, count)}</span>
-      <span className="relative" aria-hidden="true">
-        {start && (
-          <span className="animate-caret absolute bottom-[0.12em] left-[0.04em] h-[0.72em] w-[0.14em] bg-sky" />
-        )}
-      </span>
-      <span className="invisible" aria-hidden="true">
-        {text.slice(count)}
-      </span>
-    </span>
-  );
-}
-
 export function Hero() {
-  const rootRef = useRef<HTMLElement>(null);
   const router = useRouter();
   const [code, setCode] = useState("");
-  const [painted, setPainted] = useState(false);
 
   const handleJoin = (e: FormEvent) => {
     e.preventDefault();
@@ -66,32 +21,8 @@ export function Hero() {
     router.push(clean.length === 5 ? `/rooms?code=${clean}` : "/rooms");
   };
 
-  useGSAP(
-    () => {
-      const mm = gsap.matchMedia();
-
-      mm.add("(prefers-reduced-motion: no-preference)", () => {
-        const tl = gsap.timeline({ delay: 0.15 });
-        tl.from(".hero-word", { yPercent: 115, duration: 0.95, ease: "expo.out", stagger: 0.08 }).from(
-          ".hero-fade",
-          { autoAlpha: 0, y: 18, duration: 0.7, ease: "power3.out", stagger: 0.08 },
-          0.45
-        );
-
-        gsap.from(".hero-board", {
-          y: 48,
-          autoAlpha: 0,
-          duration: 1,
-          ease: "power3.out",
-          scrollTrigger: { trigger: ".hero-board", start: "top 92%", once: true },
-        });
-      });
-    },
-    { scope: rootRef }
-  );
-
   return (
-    <section ref={rootRef} className="relative -mt-16 overflow-hidden bg-cloud pt-16 text-night">
+    <section className="relative -mt-16 overflow-hidden bg-cloud pt-16 text-night">
       <div
         className="absolute inset-x-0 top-0 h-[720px]"
         style={{ maskImage: "linear-gradient(to bottom, black 20%, transparent 95%)" }}>
@@ -102,24 +33,16 @@ export function Hero() {
         <PaperPlane />
         <div className="grid grid-cols-12 gap-x-6 gap-y-10">
           <h1 className="col-span-12 font-display text-[clamp(3.2rem,8.6vw,7.6rem)] leading-[0.92] font-extrabold tracking-[-0.04em] lg:col-span-8">
-            <Word>Sketch</Word> <Word>it</Word>{" "}
-            <PixelInk
-              text="together,"
-              delay={700}
-              duration={1500}
-              cursor={{ name: "Bob", color: "#FFD23F" }}
-              onDone={() => setPainted(true)}
-            />{" "}
-            <TypedWord text="live." start={painted} />
+            Sketch it <PixelInk text="together," instant /> live.
           </h1>
 
           <div className="col-span-12 flex flex-col justify-end gap-7 lg:col-span-4">
-            <p className="hero-fade max-w-md text-lg leading-relaxed text-muted-ink">
+            <p className="max-w-md text-lg leading-relaxed text-muted-ink">
               Open a board, send your team a five-letter code, and everyone draws on the same canvas at the
               same time. Shapes, arrows, notes and chat, right in the browser.
             </p>
 
-            <form onSubmit={handleJoin} className="hero-fade flex max-w-md flex-col gap-2.5">
+            <form onSubmit={handleJoin} className="flex max-w-md flex-col gap-2.5">
               <label htmlFor="hero-code" className="text-sm text-muted-ink">
                 Got a code from your team?
               </label>
@@ -159,13 +82,11 @@ export function Hero() {
           </div>
         </div>
 
-        <div className="hero-fade relative mt-16 sm:mt-24">
-          <div className="hero-board relative">
+        <div className="relative mt-16 flex flex-col gap-4 sm:mt-24 lg:flex-row lg:items-stretch">
+          <div className="min-w-0 flex-1">
             <ProductReplay />
           </div>
-          <p className="mt-5 text-sm text-muted-ink">
-            A replay of a real room. Yours works the same way, with as many people as you invite.
-          </p>
+          <CanvasPrompt />
         </div>
       </div>
     </section>
