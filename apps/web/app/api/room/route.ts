@@ -1,142 +1,66 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { prisma } from "@repo/prisma/client";
+import { Prisma, prisma } from "@repo/prisma/client";
+import { randomInt } from "node:crypto";
+import { z } from "zod";
 
-import { AuthUser, isAuthError, verifyAuth } from "@/lib/auth-middleware";
+import { isAuthError, verifyAuth } from "@/lib/auth-middleware";
 
-const getRoomSelectFields = (includeCreatedAt = false) => ({
-  id: true,
-  slug: true,
-  adminId: true,
-  ...(includeCreatedAt && { createdAt: true }),
-});
+const ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const ROOM_CODE_LENGTH = 5;
 
-// POST /api/room - Create or join a room
-export async function POST(request: NextRequest) {
-  const authResult = verifyAuth(request);
-  if (isAuthError(authResult)) {
-    return authResult;
-  }
-  const user: AuthUser = authResult;
+const RoomBody = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("create") }),
+  z.object({
+    type: z.literal("join"),
+    slug: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9]{5}$/),
+  }),
+]);
 
-  try {
-    const { slug, type }: { slug: string; type: string } = await request.json();
-
-    if (!slug) {
-      return NextResponse.json(
-        {
-          message: "No slug provided",
-        },
-        { status: 400 }
-      );
-    }
-
-    if (type === "create") {
-      const existingRoom = await prisma.room.findUnique({
-        where: { slug },
-      });
-
-      if (existingRoom) {
-        return NextResponse.json(
-          {
-            message: "Room with this slug already exists",
-          },
-          { status: 409 }
-        );
-      }
-
-      const room = await prisma.room.create({
-        data: {
-          slug,
-          adminId: user.id,
-        },
-        select: getRoomSelectFields(),
-      });
-
-      return NextResponse.json(
-        {
-          message: "Room created successfully",
-          room,
-        },
-        { status: 201 }
-      );
-    } else if (type === "join") {
-      const room = await prisma.room.findUnique({
-        where: { slug },
-        select: getRoomSelectFields(),
-      });
-
-      if (!room) {
-        return NextResponse.json(
-          {
-            message: "Room not found",
-          },
-          { status: 404 }
-        );
-      }
-
-      return NextResponse.json(
-        {
-          message: "Room joined successfully",
-          room,
-        },
-        { status: 200 }
-      );
-    } else {
-      return NextResponse.json(
-        {
-          message: "Invalid type. Must be 'create' or 'join'",
-        },
-        { status: 400 }
-      );
-    }
-  } catch (error) {
-    console.error("Room error:", error);
-    return NextResponse.json(
-      {
-        message: "Failed to process room request",
-        error: error instanceof Error ? error.message : "Unknown error",
-      },
-      { status: 500 }
-    );
-  }
+function generateRoomCode() {
+  let code = "";
+  for (let i = 0; i < ROOM_CODE_LENGTH; i++) code += ROOM_CODE_CHARS[randomInt(ROOM_CODE_CHARS.length)];
+  return code;
 }
 
-// GET /api/room - Get all rooms for authenticated user
-export async function GET(request: NextRequest) {
-  const authResult = verifyAuth(request);
-  if (isAuthError(authResult)) {
-    return authResult;
+// POST /api/room - create a room ({ type: "create" }) or check one exists ({ type: "join", slug })
+export async function POST(request: NextRequest) {
+  const auth = verifyAuth(request);
+  if (isAuthError(auth)) return auth;
+
+  const parsed = RoomBody.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ message: "Room codes are 5 letters or digits" }, { status: 400 });
   }
-  const user: AuthUser = authResult;
+  const body = parsed.data;
 
   try {
-    const rooms = await prisma.room.findMany({
-      where: {
-        adminId: user.id,
-      },
-      select: {
-        id: true,
-        slug: true,
-        createdAt: true,
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
-    });
+    if (body.type === "join") {
+      const room = await prisma.room.findUnique({ where: { slug: body.slug }, select: { slug: true } });
+      return room
+        ? NextResponse.json({ room })
+        : NextResponse.json({ message: "Room not found" }, { status: 404 });
+    }
 
-    return NextResponse.json({
-      success: true,
-      rooms,
-    });
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const room = await prisma.room.create({
+          data: { slug: generateRoomCode(), adminId: auth.id },
+          select: { slug: true },
+        });
+        return NextResponse.json({ room }, { status: 201 });
+      } catch (error) {
+        const collision = error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+        if (!collision) throw error;
+      }
+    }
+    return NextResponse.json({ message: "Could not allocate a room code, try again" }, { status: 503 });
   } catch (error) {
-    console.error("Fetch rooms error:", error);
-    return NextResponse.json(
-      {
-        message: "Failed to fetch rooms",
-        error: error instanceof Error ? error.message : "Unknown error",
-      },
-      { status: 500 }
-    );
+    console.error("Room error:", error);
+    return NextResponse.json({ message: "Failed to process room request" }, { status: 500 });
   }
 }

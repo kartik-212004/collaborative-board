@@ -1,473 +1,214 @@
 import { prisma } from "@repo/prisma/client";
-import http from "http";
 import jwt from "jsonwebtoken";
+import { randomUUID } from "node:crypto";
+import http, { type IncomingMessage } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 
-const WEBSOCKET_PORT = process.env.WEBSOCKET_PORT ? parseInt(process.env.WEBSOCKET_PORT) : 8080;
+import { type ClientMessage, type ServerMessage, parseClientMessage } from "./protocol.js";
+import { type Connection, type Room, flushAllRooms, getRoom, leaveRoom, roomStats } from "./rooms.js";
+
+const PORT = Number(process.env.WEBSOCKET_PORT) || 8080;
 const SECRET_KEY = process.env.SECRET_KEY;
+const HEARTBEAT_MS = 30_000;
+const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
+if (!SECRET_KEY) {
+  throw new Error("SECRET_KEY is not set");
+}
 
 const server = http.createServer((req, res) => {
   if (req.url === "/health" || req.url === "/") {
-    res.writeHead(200, {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-    });
-    res.end(
-      JSON.stringify({
-        success: true,
-        message: "WebSocket server is running",
-        timestamp: new Date().toISOString(),
-        activeRooms: Object.keys(rooms).length,
-        activeConnections: Object.values(rooms).reduce((acc, r) => acc + r.length, 0),
-      })
-    );
+    res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+    res.end(JSON.stringify({ success: true, timestamp: new Date().toISOString(), ...roomStats() }));
     return;
   }
-
   res.writeHead(426, { "Content-Type": "text/plain" });
-  res.end("Upgrade Required - This is a WebSocket server");
+  res.end("Upgrade Required");
 });
 
-const rooms: Record<string, WebSocket[]> = {};
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 
-interface ConnectedUser {
-  id: string;
+interface Identity {
+  accountId: string;
   name: string;
-  photo?: string;
-  isDrawing: boolean;
+  photo: string | null;
 }
 
-const roomUsers: Record<string, Map<WebSocket, ConnectedUser>> = {};
-const wsToRoom: Map<WebSocket, string> = new Map();
+async function authenticate(req: IncomingMessage): Promise<Identity | null> {
+  const token = new URL(req.url ?? "/", "http://localhost").searchParams.get("token");
+  if (!token) return null;
 
-function generateUserId(): string {
-  return Math.random().toString(36).substring(2, 9);
-}
-
-const wss = new WebSocketServer({ server });
-
-server.listen(WEBSOCKET_PORT, () => {
-  console.log(`✅ WebSocket server running on port ${WEBSOCKET_PORT}`);
-  console.log(`   Health check available at http://localhost:${WEBSOCKET_PORT}/health`);
-});
-
-const SELF_PING_INTERVAL = 4 * 60 * 1000; // (minute , second,milisedond)
-
-const pingServer = async () => {
-  const timestamp = new Date().toISOString();
+  let accountId: unknown;
   try {
-    const wsUrl = process.env.NEXT_PUBLIC_WS_URL;
-    let healthUrl: string;
-
-    if (wsUrl) {
-      healthUrl = wsUrl.replace("wss://", "https://").replace("ws://", "http://");
-      healthUrl = healthUrl.endsWith("/") ? `${healthUrl}health` : `${healthUrl}/health`;
-    } else {
-      healthUrl = `http://localhost:${WEBSOCKET_PORT}/health`;
-    }
-
-    const response = await fetch(healthUrl);
-    if (response.ok) {
-      const data = await response.json();
-      console.log(
-        `[${timestamp}] Self-ping successful: ${data.activeRooms || 0} active rooms, ${data.activeConnections || 0} connections`
-      );
-    } else {
-      console.log(`[${timestamp}] Self-ping responded with status ${response.status}`);
-    }
-  } catch (error) {
-    console.log(
-      `[${timestamp}] Self-ping (local): Server is alive with ${Object.keys(rooms).length} active rooms`
-    );
+    const payload = jwt.verify(token, SECRET_KEY!);
+    accountId = typeof payload === "object" ? payload.id : undefined;
+  } catch {
+    return null;
   }
-};
+  if (typeof accountId !== "string") return null;
 
-setTimeout(pingServer, 30000);
-
-setInterval(pingServer, SELF_PING_INTERVAL);
-
-console.log(`🔄 Self-ping enabled every ${SELF_PING_INTERVAL / 60000} minutes to prevent Render hibernation`);
-
-interface MessageType {
-  name: string;
-  photo?: string;
-  type: "join" | "draw" | "update" | "delete" | "clear" | "drawing_start" | "drawing_end" | "chat";
-  roomId: string;
-  payload: {
-    shape?: any;
-    shapeId?: string;
-    timestamp?: number;
-    message?: string;
-  };
+  const user = await prisma.user.findUnique({
+    where: { id: accountId },
+    select: { name: true, photo: true },
+  });
+  return user ? { accountId, name: user.name, photo: user.photo } : null;
 }
 
-wss.on("connection", (ws: WebSocket, request) => {
-  const url = request.url;
-  if (!url) return;
+server.on("upgrade", (req, socket, head) => {
+  socket.on("error", () => socket.destroy());
 
-  const queryParams = new URLSearchParams(url.split("?")[1]);
-  const token = queryParams.get("token");
+  authenticate(req)
+    .catch((error) => {
+      console.error("auth failed", error);
+      return null;
+    })
+    .then((identity) => {
+      if (!identity) {
+        socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, identity));
+    });
+});
 
-  if (!token) return;
+function send(ws: WebSocket, message: ServerMessage) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
 
-  try {
-    const decoded = jwt.verify(token, SECRET_KEY!);
-    if (!decoded) {
-      ws.close();
+const connections = new Set<Connection>();
+
+function onConnection(ws: WebSocket, identity: Identity) {
+  const conn: Connection = {
+    ws,
+    accountId: identity.accountId,
+    presence: { id: randomUUID(), name: identity.name, photo: identity.photo, isDrawing: false },
+    room: null,
+    alive: true,
+  };
+  connections.add(conn);
+
+  ws.on("pong", () => {
+    conn.alive = true;
+  });
+
+  ws.on("message", (raw, isBinary) => {
+    const message = isBinary ? null : parseClientMessage(raw.toString());
+    if (!message) {
+      send(ws, { type: "error", code: "bad_request", message: "Invalid message" });
       return;
     }
-  } catch (error) {
-    console.log("Invalid token");
-    ws.close();
-    return;
-  }
-
-  console.log("Client connected");
-
-  ws.on("message", async (data) => {
-    try {
-      const message: MessageType = JSON.parse(data.toString());
-      const { roomId, name, photo, type, payload } = message;
-
-      switch (type) {
-        case "join":
-          try {
-            const roomExists = await prisma.room.findUnique({
-              where: { slug: roomId },
-            });
-
-            if (!roomExists) {
-              return ws.send(
-                JSON.stringify({
-                  type: "error",
-                  message: "Room does not exist in database",
-                })
-              );
-            }
-
-            if (!rooms[roomId]) {
-              rooms[roomId] = [];
-            }
-            if (!roomUsers[roomId]) {
-              roomUsers[roomId] = new Map();
-            }
-
-            rooms[roomId].push(ws);
-            wsToRoom.set(ws, roomId);
-
-            const newUser: ConnectedUser = {
-              id: generateUserId(),
-              name: name || "Anonymous",
-              photo: photo,
-              isDrawing: false,
-            };
-            roomUsers[roomId].set(ws, newUser);
-
-            const existingShapes = await prisma.shape.findMany({
-              where: { roomId: roomExists.id },
-              orderBy: { createdAt: "asc" },
-            });
-
-            const usersList = Array.from(roomUsers[roomId].values());
-
-            ws.send(
-              JSON.stringify({
-                type: "init",
-                roomId,
-                payload: {
-                  shapes: existingShapes.map((s) => s.data),
-                  users: usersList,
-                  user: newUser,
-                },
-              })
-            );
-
-            rooms[roomId].forEach((client) => {
-              if (client !== ws && client.readyState === WebSocket.OPEN) {
-                client.send(
-                  JSON.stringify({
-                    type: "user_joined",
-                    roomId,
-                    name,
-                    payload: {
-                      message: `${name} joined the room`,
-                      user: newUser,
-                      users: usersList,
-                    },
-                  })
-                );
-              }
-            });
-          } catch (error) {
-            console.log("Database error:", error);
-            return ws.send(
-              JSON.stringify({
-                type: "error",
-                message: "Failed to check room existence",
-              })
-            );
-          }
-          break;
-
-        case "draw":
-          if (!payload.shape) {
-            return ws.send(
-              JSON.stringify({
-                type: "error",
-                message: "Invalid draw payload - missing shape",
-              })
-            );
-          }
-          try {
-            const room = await prisma.room.findUnique({ where: { slug: roomId } });
-            if (room) {
-              await prisma.shape.create({
-                data: {
-                  id: payload.shape.id,
-                  roomId: room.id,
-                  data: payload.shape,
-                },
-              });
-            }
-          } catch (error) {
-            console.log("Error saving shape:", error);
-          }
-          if (rooms[roomId]) {
-            rooms[roomId].forEach((client) => {
-              if (client !== ws && client.readyState === WebSocket.OPEN) {
-                client.send(
-                  JSON.stringify({
-                    type: "draw",
-                    roomId,
-                    name,
-                    payload,
-                  })
-                );
-              }
-            });
-          }
-          break;
-
-        case "update":
-          if (!payload.shape) {
-            return ws.send(
-              JSON.stringify({
-                type: "error",
-                message: "Invalid update payload - missing shape",
-              })
-            );
-          }
-          try {
-            await prisma.shape.update({
-              where: { id: payload.shape.id },
-              data: { data: payload.shape },
-            });
-          } catch (error) {
-            console.log("Error updating shape:", error);
-          }
-          if (rooms[roomId]) {
-            rooms[roomId].forEach((client) => {
-              if (client !== ws && client.readyState === WebSocket.OPEN) {
-                client.send(
-                  JSON.stringify({
-                    type: "update",
-                    roomId,
-                    name,
-                    payload,
-                  })
-                );
-              }
-            });
-          }
-          break;
-
-        case "delete":
-          if (!payload.shapeId) {
-            return ws.send(
-              JSON.stringify({
-                type: "error",
-                message: "Invalid delete payload - missing shapeId",
-              })
-            );
-          }
-          try {
-            const deleteResult = await prisma.shape.deleteMany({
-              where: { id: payload.shapeId },
-            });
-            console.log(`Deleted ${deleteResult.count} shape(s) with id: ${payload.shapeId}`);
-          } catch (error) {
-            console.log("Error deleting shape:", error);
-          }
-          if (rooms[roomId]) {
-            rooms[roomId].forEach((client) => {
-              if (client !== ws && client.readyState === WebSocket.OPEN) {
-                client.send(
-                  JSON.stringify({
-                    type: "delete",
-                    roomId,
-                    name,
-                    payload,
-                  })
-                );
-              }
-            });
-          }
-          break;
-
-        case "clear":
-          try {
-            const room = await prisma.room.findUnique({ where: { slug: roomId } });
-            if (room) {
-              await prisma.shape.deleteMany({
-                where: { roomId: room.id },
-              });
-            }
-          } catch (error) {
-            console.log("Error clearing shapes:", error);
-          }
-          if (rooms[roomId]) {
-            rooms[roomId].forEach((client) => {
-              if (client !== ws && client.readyState === WebSocket.OPEN) {
-                client.send(
-                  JSON.stringify({
-                    type: "clear",
-                    roomId,
-                    name,
-                    payload: {},
-                  })
-                );
-              }
-            });
-          }
-          break;
-
-        case "drawing_start":
-          if (roomUsers[roomId]) {
-            const user = roomUsers[roomId].get(ws);
-            if (user) {
-              user.isDrawing = true;
-              const usersList = Array.from(roomUsers[roomId].values());
-              rooms[roomId]?.forEach((client) => {
-                if (client !== ws && client.readyState === WebSocket.OPEN) {
-                  client.send(
-                    JSON.stringify({
-                      type: "drawing_start",
-                      roomId,
-                      payload: { userId: user.id, users: usersList },
-                    })
-                  );
-                }
-              });
-            }
-          }
-          break;
-
-        case "drawing_end":
-          if (roomUsers[roomId]) {
-            const user = roomUsers[roomId].get(ws);
-            if (user) {
-              user.isDrawing = false;
-              const usersList = Array.from(roomUsers[roomId].values());
-              rooms[roomId]?.forEach((client) => {
-                if (client !== ws && client.readyState === WebSocket.OPEN) {
-                  client.send(
-                    JSON.stringify({
-                      type: "drawing_end",
-                      roomId,
-                      payload: { userId: user.id, users: usersList },
-                    })
-                  );
-                }
-              });
-            }
-          }
-          break;
-
-        case "chat":
-          if (roomUsers[roomId]) {
-            const user = roomUsers[roomId].get(ws);
-            if (user && payload.message) {
-              const chatMessage = {
-                id: `chat_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-                userId: user.id,
-                userName: user.name,
-                userPhoto: user.photo,
-                message: payload.message,
-                timestamp: Date.now(),
-              };
-              console.log(
-                `Broadcasting chat message to ${rooms[roomId]?.length || 0} clients in room ${roomId}:`,
-                chatMessage.message
-              );
-              rooms[roomId]?.forEach((client) => {
-                if (client.readyState === WebSocket.OPEN) {
-                  client.send(
-                    JSON.stringify({
-                      type: "chat",
-                      roomId,
-                      payload: { chatMessage },
-                    })
-                  );
-                }
-              });
-            }
-          }
-          break;
-
-        default:
-          ws.send(
-            JSON.stringify({
-              type: "error",
-              message: `Unknown message type: ${type}`,
-            })
-          );
-          break;
-      }
-    } catch (error) {
-      console.log("Error parsing message:", error);
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          message: "Invalid message format",
-        })
-      );
-    }
+    handleMessage(conn, message).catch((error) => {
+      console.error("message failed", error);
+      send(ws, { type: "error", code: "server_error", message: "Something went wrong" });
+    });
   });
 
   ws.on("close", () => {
-    console.log("Client disconnected");
+    connections.delete(conn);
+    leaveRoom(conn);
+  });
+}
 
-    const roomId = wsToRoom.get(ws);
-    if (!roomId || !rooms[roomId]) {
-      wsToRoom.delete(ws);
+async function handleMessage(conn: Connection, message: ClientMessage) {
+  if (message.type === "join") {
+    const room = await getRoom(message.roomId);
+    if (conn.ws.readyState !== WebSocket.OPEN) return;
+    if (!room) {
+      send(conn.ws, { type: "error", code: "room_not_found", message: "Room not found" });
       return;
     }
-
-    const leavingUser = roomUsers[roomId]?.get(ws);
-
-    rooms[roomId] = rooms[roomId].filter((client) => client !== ws);
-    roomUsers[roomId]?.delete(ws);
-    wsToRoom.delete(ws);
-
-    if (rooms[roomId].length === 0) {
-      delete rooms[roomId];
-      delete roomUsers[roomId];
-      console.log(`Room ${roomId} deleted (empty)`);
-    } else if (leavingUser) {
-      const usersList = Array.from(roomUsers[roomId]?.values() || []);
-      rooms[roomId].forEach((client) => {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(
-            JSON.stringify({
-              type: "user_left",
-              roomId,
-              payload: { userId: leavingUser.id, users: usersList },
-            })
-          );
-        }
-      });
+    if (conn.room !== room) {
+      leaveRoom(conn);
+      conn.room = room;
+      room.clients.add(conn);
+      room.broadcast({ type: "presence", users: room.users }, conn);
     }
-  });
+    send(conn.ws, {
+      type: "init",
+      roomId: room.slug,
+      shapes: Array.from(room.shapes.values()),
+      users: room.users,
+      self: conn.presence,
+      chat: room.chat,
+    });
+    return;
+  }
+
+  const room = conn.room;
+  if (!room) return;
+
+  switch (message.type) {
+    case "ops": {
+      room.applyOps(message.ops);
+      room.broadcast({ type: "ops", from: conn.presence.id, ops: message.ops }, conn);
+      setDrawing(conn, room, false);
+      break;
+    }
+    case "preview": {
+      room.broadcast({ type: "preview", from: conn.presence.id, shapes: message.shapes }, conn);
+      setDrawing(conn, room, message.shapes.length > 0);
+      break;
+    }
+    case "cursor": {
+      room.broadcast({ type: "cursor", from: conn.presence.id, x: message.x, y: message.y }, conn);
+      break;
+    }
+    case "chat": {
+      const chatMessage = {
+        id: randomUUID(),
+        userId: conn.presence.id,
+        userName: conn.presence.name,
+        userPhoto: conn.presence.photo,
+        message: message.message,
+        timestamp: Date.now(),
+      };
+      room.addChat(chatMessage);
+      room.broadcast({ type: "chat", chatMessage });
+      break;
+    }
+  }
+}
+
+function setDrawing(conn: Connection, room: Room, isDrawing: boolean) {
+  if (conn.presence.isDrawing === isDrawing) return;
+  conn.presence.isDrawing = isDrawing;
+  room.broadcast({ type: "presence", users: room.users });
+}
+
+const heartbeat = setInterval(() => {
+  for (const conn of connections) {
+    if (!conn.alive) {
+      conn.ws.terminate();
+      continue;
+    }
+    conn.alive = false;
+    conn.ws.ping();
+  }
+}, HEARTBEAT_MS);
+
+server.listen(PORT, () => {
+  console.log(`WebSocket server listening on :${PORT}`);
 });
 
-console.log(`✅ WebSocket server running on port ${WEBSOCKET_PORT}`);
+// Render spins idle free instances down; pinging the public URL keeps this one warm.
+const publicUrl = process.env.RENDER_EXTERNAL_URL;
+if (publicUrl) {
+  setInterval(
+    () => {
+      fetch(`${publicUrl}/health`).catch((error) => console.error("self-ping failed", error));
+    },
+    4 * 60 * 1000
+  );
+}
+
+async function shutdown() {
+  clearInterval(heartbeat);
+  for (const ws of wss.clients) ws.close(1001, "Server restarting");
+  server.close();
+  await flushAllRooms();
+  await prisma.$disconnect();
+  process.exit(0);
+}
+
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

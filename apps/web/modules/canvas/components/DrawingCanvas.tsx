@@ -1,1389 +1,753 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
+  HANDLE_CURSORS,
+  type ResizeHandle,
+  fitShape,
+  getBounds,
+  handleAt,
+  lineHeight,
+  measureText,
+  moveShape,
+  normalize,
+  resetTextMetrics,
+  resizeBounds,
+  shapeAt,
+  snapAngle,
+  unionBounds,
+} from "../geometry";
+import type { LiveLayer } from "../live";
+import { renderScene } from "../render";
+import {
+  type Bounds,
+  FONT_FAMILY,
+  MAX_ZOOM,
+  MIN_ZOOM,
   type Point,
   type Shape,
-  type Tool,
-  type RectangleShape,
-  type DiamondShape,
-  type EllipseShape,
-  type ArrowShape,
-  type LineShape,
-  type PencilShape,
+  type ShapeOp,
+  type ShapeStyle,
   type TextShape,
+  type Tool,
+  type View,
   generateShapeId,
 } from "../types";
 
-type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
-type LineEndpointHandle = "start" | "end";
-
 interface DrawingCanvasProps {
   shapes: Shape[];
-  currentShape: Shape | null;
-  tool: Tool;
-  zoom: number;
-  pan: Point;
-  strokeColor: string;
-  strokeWidth: number;
-  fillColor: string;
-  opacity: number;
-  textSize: "xs" | "md" | "lg" | "xxl";
   selectedIds: string[];
-  onStartDrawing: (point: Point) => void;
-  onUpdateDrawing: (point: Point, shape: Shape | null) => void;
-  onFinishDrawing: () => void;
-  onAddShape: (shape: Shape) => void;
-  onUpdateShape: (shapeId: string, updates: Partial<Shape>) => void;
-  onSelectShape: (shapeId: string, addToSelection?: boolean) => void;
-  onSetSelection: (shapeIds: string[]) => void;
-  onSetLiveShapes: (updater: (prev: Shape[]) => Shape[]) => void;
-  onCommitShapes: (shapes: Shape[]) => void;
-  onDeselectAll: () => void;
-  onDeleteShape: (shapeId: string) => void;
-  onPanChange: (pan: Point) => void;
-  onSetZoom: (zoom: number) => void;
-  isDrawing: boolean;
-  startPoint: Point | null;
+  tool: Tool;
+  style: ShapeStyle;
+  view: View;
+  live: LiveLayer;
+  onViewChange: (view: View) => void;
+  onCommit: (ops: ShapeOp[]) => void;
+  onSelect: (ids: string[]) => void;
+  onToolChange: (tool: Tool) => void;
+  onPreview: (shapes: Shape[]) => void;
+  onCursor: (point: Point | null) => void;
 }
 
-export function DrawingCanvas({
-  shapes,
-  currentShape,
-  tool,
-  zoom,
-  pan,
-  strokeColor,
-  strokeWidth,
-  fillColor,
-  opacity,
-  textSize,
-  selectedIds,
-  onStartDrawing,
-  onUpdateDrawing,
-  onFinishDrawing,
-  onAddShape,
-  onUpdateShape,
-  onSelectShape,
-  onSetSelection,
-  onSetLiveShapes,
-  onCommitShapes,
-  onDeselectAll,
-  onDeleteShape,
-  onPanChange,
-  onSetZoom,
-  isDrawing,
-  startPoint,
-}: DrawingCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const isPanningRef = useRef(false);
-  const lastPanPointRef = useRef<Point | null>(null);
-  const selectionStartRef = useRef<Point | null>(null);
-  const [selectionBox, setSelectionBox] = useState<{
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  } | null>(null);
-  const isDraggingShapesRef = useRef(false);
-  const dragStartRef = useRef<Point | null>(null);
-  const isDuplicatingRef = useRef(false);
-  const originalShapesBeforeDuplicateRef = useRef<Shape[] | null>(null);
+type Interaction =
+  | { kind: "pan"; last: Point }
+  | { kind: "create"; id: string; start: Point }
+  | { kind: "pencil"; id: string; points: Point[] }
+  | { kind: "move"; start: Point; originals: Shape[]; duplicate: boolean; moved: boolean }
+  | { kind: "resize"; start: Point; original: Shape; bounds: Bounds; handle: ResizeHandle }
+  | { kind: "endpoint"; original: Shape & { points: Point[] }; end: "start" | "end" }
+  | { kind: "marquee"; start: Point; base: string[] }
+  | { kind: "erase" };
 
-  const [textInput, setTextInput] = useState<{
-    x: number;
-    y: number;
-    text: string;
-    isEditing: boolean;
-    editingShapeId?: string;
-    editingType?: "text" | "label";
-  } | null>(null);
-  const textInputRef = useRef<HTMLTextAreaElement>(null);
-  const [activeHandle, setActiveHandle] = useState<ResizeHandle | null>(null);
-  const resizeStartRef = useRef<{
-    handle: ResizeHandle;
-    startPoint: Point;
-    originalBounds: { x: number; y: number; width: number; height: number };
-    shapeId: string;
-  } | null>(null);
+interface TextEditor {
+  mode: "new" | "text" | "label";
+  id: string;
+  x: number;
+  y: number;
+  value: string;
+  fontSize: number;
+  color: string;
+}
 
-  const [activeEndpointHandle, setActiveEndpointHandle] = useState<LineEndpointHandle | null>(null);
-  const endpointDragRef = useRef<{
-    handle: LineEndpointHandle;
-    shapeId: string;
-    originalPoints: Point[];
-  } | null>(null);
+const HIT_TOLERANCE = 6;
+const TOOL_CURSORS: Record<Tool, string> = {
+  select: "default",
+  hand: "grab",
+  eraser: "cell",
+  text: "text",
+  rectangle: "crosshair",
+  diamond: "crosshair",
+  ellipse: "crosshair",
+  arrow: "crosshair",
+  line: "crosshair",
+  pencil: "crosshair",
+};
+const SHAPE_TOOLS = new Set<Tool>(["rectangle", "diamond", "ellipse", "arrow", "line"]);
 
-  const getCanvasCoordinates = useCallback(
-    (e: MouseEvent | React.MouseEvent): Point => {
-      if (!canvasRef.current) return { x: 0, y: 0 };
-      const rect = canvasRef.current.getBoundingClientRect();
+function baseStyle(style: ShapeStyle) {
+  return {
+    strokeColor: style.strokeColor,
+    strokeWidth: style.strokeWidth,
+    strokeStyle: style.strokeStyle,
+    fillColor: style.fillColor,
+    opacity: style.opacity,
+  };
+}
+
+function createShape(
+  tool: Tool,
+  id: string,
+  start: Point,
+  end: Point,
+  style: ShapeStyle,
+  constrain: boolean
+): Shape | null {
+  let w = end.x - start.x;
+  let h = end.y - start.y;
+  if (constrain && (tool === "rectangle" || tool === "diamond" || tool === "ellipse")) {
+    const size = Math.max(Math.abs(w), Math.abs(h));
+    w = size * Math.sign(w || 1);
+    h = size * Math.sign(h || 1);
+  }
+  const b = normalize({ x: start.x, y: start.y, width: w, height: h });
+  const base = { id, ...baseStyle(style) };
+
+  switch (tool) {
+    case "rectangle":
+      return { ...base, type: "rectangle", ...b, borderRadius: style.rounded ? 12 : 0 };
+    case "diamond":
+      return { ...base, type: "diamond", ...b };
+    case "ellipse":
       return {
-        x: (e.clientX - rect.left - pan.x) / zoom,
-        y: (e.clientY - rect.top - pan.y) / zoom,
+        ...base,
+        type: "ellipse",
+        x: b.x + b.width / 2,
+        y: b.y + b.height / 2,
+        radiusX: b.width / 2,
+        radiusY: b.height / 2,
       };
-    },
-    [pan, zoom]
-  );
-
-  const drawShape = useCallback(
-    (ctx: CanvasRenderingContext2D, shape: Shape, isPreview = false, isBeingEdited = false) => {
-      ctx.save();
-      ctx.globalAlpha = isBeingEdited ? shape.opacity * 0.1 : shape.opacity;
-      ctx.strokeStyle = shape.strokeColor;
-      ctx.lineWidth = shape.strokeWidth;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-
-      if (shape.fillColor && shape.fillColor !== "transparent") {
-        ctx.fillStyle = shape.fillColor;
-      }
-
-      const isSelected = selectedIds.includes(shape.id);
-
-      switch (shape.type) {
-        case "rectangle": {
-          const rect = shape as RectangleShape;
-          const borderRadius = rect.borderRadius || 0;
-
-          ctx.beginPath();
-          if (borderRadius > 0) {
-            ctx.roundRect(rect.x, rect.y, rect.width, rect.height, borderRadius);
-          } else {
-            ctx.rect(rect.x, rect.y, rect.width, rect.height);
-          }
-
-          if (rect.fillColor && rect.fillColor !== "transparent") {
-            ctx.fill();
-          }
-          ctx.stroke();
-
-          if (rect.label) {
-            const labelFontSize = rect.labelFontSize || 16;
-            ctx.font = `${labelFontSize}px sans-serif`;
-            ctx.fillStyle = rect.strokeColor;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            const lines = rect.label.split("\n");
-            const lineHeight = labelFontSize * 1.2;
-            const totalHeight = lines.length * lineHeight;
-            const startY = rect.y + rect.height / 2 - totalHeight / 2 + lineHeight / 2;
-            lines.forEach((line, i) => {
-              ctx.fillText(line, rect.x + rect.width / 2, startY + i * lineHeight);
-            });
-          }
-          break;
-        }
-
-        case "diamond": {
-          const diamond = shape as DiamondShape;
-          const cx = diamond.x + diamond.width / 2;
-          const cy = diamond.y + diamond.height / 2;
-          const hw = diamond.width / 2;
-          const hh = diamond.height / 2;
-
-          ctx.beginPath();
-          ctx.moveTo(cx, diamond.y);
-          ctx.lineTo(diamond.x + diamond.width, cy);
-          ctx.lineTo(cx, diamond.y + diamond.height);
-          ctx.lineTo(diamond.x, cy);
-          ctx.closePath();
-
-          if (diamond.fillColor && diamond.fillColor !== "transparent") {
-            ctx.fill();
-          }
-          ctx.stroke();
-
-          if (diamond.label) {
-            const labelFontSize = diamond.labelFontSize || 16;
-            ctx.font = `${labelFontSize}px sans-serif`;
-            ctx.fillStyle = diamond.strokeColor;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            const lines = diamond.label.split("\n");
-            const lineHeight = labelFontSize * 1.2;
-            const totalHeight = lines.length * lineHeight;
-            const startY = cy - totalHeight / 2 + lineHeight / 2;
-            lines.forEach((line, i) => {
-              ctx.fillText(line, cx, startY + i * lineHeight);
-            });
-          }
-          break;
-        }
-
-        case "ellipse": {
-          const ellipse = shape as EllipseShape;
-          ctx.beginPath();
-          ctx.ellipse(
-            ellipse.x,
-            ellipse.y,
-            Math.abs(ellipse.radiusX),
-            Math.abs(ellipse.radiusY),
-            0,
-            0,
-            2 * Math.PI
-          );
-
-          if (ellipse.fillColor && ellipse.fillColor !== "transparent") {
-            ctx.fill();
-          }
-          ctx.stroke();
-
-          if (ellipse.label) {
-            const labelFontSize = ellipse.labelFontSize || 16;
-            ctx.font = `${labelFontSize}px sans-serif`;
-            ctx.fillStyle = ellipse.strokeColor;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            const lines = ellipse.label.split("\n");
-            const lineHeight = labelFontSize * 1.2;
-            const totalHeight = lines.length * lineHeight;
-            const startY = ellipse.y - totalHeight / 2 + lineHeight / 2;
-            lines.forEach((line, i) => {
-              ctx.fillText(line, ellipse.x, startY + i * lineHeight);
-            });
-          }
-          break;
-        }
-
-        case "arrow": {
-          const arrow = shape as ArrowShape;
-          if (arrow.points.length < 2) break;
-
-          ctx.beginPath();
-          ctx.moveTo(arrow.points[0].x, arrow.points[0].y);
-          for (let i = 1; i < arrow.points.length; i++) {
-            ctx.lineTo(arrow.points[i].x, arrow.points[i].y);
-          }
-          ctx.stroke();
-
-          const lastPoint = arrow.points[arrow.points.length - 1];
-          const secondLastPoint = arrow.points[arrow.points.length - 2] || arrow.points[0];
-          const angle = Math.atan2(lastPoint.y - secondLastPoint.y, lastPoint.x - secondLastPoint.x);
-          const arrowLength = 12;
-          const arrowAngle = Math.PI / 6;
-
-          ctx.beginPath();
-          ctx.moveTo(lastPoint.x, lastPoint.y);
-          ctx.lineTo(
-            lastPoint.x - arrowLength * Math.cos(angle - arrowAngle),
-            lastPoint.y - arrowLength * Math.sin(angle - arrowAngle)
-          );
-          ctx.moveTo(lastPoint.x, lastPoint.y);
-          ctx.lineTo(
-            lastPoint.x - arrowLength * Math.cos(angle + arrowAngle),
-            lastPoint.y - arrowLength * Math.sin(angle + arrowAngle)
-          );
-          ctx.stroke();
-          break;
-        }
-
-        case "line": {
-          const line = shape as LineShape;
-          if (line.points.length < 2) break;
-
-          ctx.beginPath();
-          ctx.moveTo(line.points[0].x, line.points[0].y);
-          for (let i = 1; i < line.points.length; i++) {
-            ctx.lineTo(line.points[i].x, line.points[i].y);
-          }
-          ctx.stroke();
-          break;
-        }
-
-        case "pencil": {
-          const pencil = shape as PencilShape;
-          if (pencil.points.length < 2) break;
-
-          ctx.beginPath();
-          ctx.moveTo(pencil.points[0].x, pencil.points[0].y);
-
-          for (let i = 1; i < pencil.points.length - 1; i++) {
-            const xc = (pencil.points[i].x + pencil.points[i + 1].x) / 2;
-            const yc = (pencil.points[i].y + pencil.points[i + 1].y) / 2;
-            ctx.quadraticCurveTo(pencil.points[i].x, pencil.points[i].y, xc, yc);
-          }
-
-          if (pencil.points.length > 1) {
-            const lastPoint = pencil.points[pencil.points.length - 1];
-            ctx.lineTo(lastPoint.x, lastPoint.y);
-          }
-
-          ctx.stroke();
-          break;
-        }
-
-        case "text": {
-          const textShape = shape as TextShape;
-          ctx.font = `${textShape.fontSize}px ${textShape.fontFamily}`;
-          ctx.fillStyle = textShape.strokeColor;
-          ctx.textAlign = textShape.textAlign;
-          ctx.textBaseline = "top";
-
-          const lines = textShape.text.split("\n");
-          lines.forEach((line, index) => {
-            ctx.fillText(line, textShape.x, textShape.y + index * textShape.fontSize * 1.2);
-          });
-          break;
-        }
-      }
-
-      if (isSelected && !isPreview) {
-        ctx.strokeStyle = "#6366f1";
-        ctx.lineWidth = 2;
-
-        if (shape.type === "arrow" || shape.type === "line") {
-          const pointsShape = shape as ArrowShape | LineShape;
-          if (pointsShape.points.length >= 2) {
-            const startPoint = pointsShape.points[0];
-            const endPoint = pointsShape.points[pointsShape.points.length - 1];
-            const handleRadius = 6;
-
-            ctx.setLineDash([5, 5]);
-            ctx.beginPath();
-            ctx.moveTo(startPoint.x, startPoint.y);
-            ctx.lineTo(endPoint.x, endPoint.y);
-            ctx.stroke();
-            ctx.setLineDash([]);
-
-            ctx.fillStyle = "#ffffff";
-            ctx.strokeStyle = "#6366f1";
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(startPoint.x, startPoint.y, handleRadius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.beginPath();
-            ctx.arc(endPoint.x, endPoint.y, handleRadius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-          }
-        } else {
-          ctx.setLineDash([5, 5]);
-          const bounds = getShapeBounds(shape);
-          ctx.strokeRect(bounds.x - 4, bounds.y - 4, bounds.width + 8, bounds.height + 8);
-          ctx.setLineDash([]);
-
-          const handleSize = 8;
-          const handles = [
-            { x: bounds.x - 4, y: bounds.y - 4 },
-            { x: bounds.x + bounds.width / 2, y: bounds.y - 4 },
-            { x: bounds.x + bounds.width + 4, y: bounds.y - 4 },
-            { x: bounds.x + bounds.width + 4, y: bounds.y + bounds.height / 2 },
-            { x: bounds.x + bounds.width + 4, y: bounds.y + bounds.height + 4 },
-            { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height + 4 },
-            { x: bounds.x - 4, y: bounds.y + bounds.height + 4 },
-            { x: bounds.x - 4, y: bounds.y + bounds.height / 2 },
-          ];
-
-          ctx.fillStyle = "#ffffff";
-          ctx.strokeStyle = "#6366f1";
-          ctx.lineWidth = 2;
-
-          handles.forEach((handle) => {
-            ctx.beginPath();
-            ctx.rect(handle.x - handleSize / 2, handle.y - handleSize / 2, handleSize, handleSize);
-            ctx.fill();
-            ctx.stroke();
-          });
-        }
-      }
-
-      ctx.restore();
-    },
-    [selectedIds]
-  );
-
-  const getShapeBounds = (shape: Shape): { x: number; y: number; width: number; height: number } => {
-    switch (shape.type) {
-      case "rectangle":
-      case "diamond": {
-        const s = shape as RectangleShape | DiamondShape;
-        return { x: s.x, y: s.y, width: s.width, height: s.height };
-      }
-      case "ellipse": {
-        const e = shape as EllipseShape;
-        return {
-          x: e.x - e.radiusX,
-          y: e.y - e.radiusY,
-          width: e.radiusX * 2,
-          height: e.radiusY * 2,
-        };
-      }
-      case "arrow":
-      case "line":
-      case "pencil": {
-        const points = (shape as ArrowShape | LineShape | PencilShape).points;
-        if (points.length === 0) return { x: shape.x, y: shape.y, width: 0, height: 0 };
-
-        const xs = points.map((p) => p.x);
-        const ys = points.map((p) => p.y);
-        const minX = Math.min(...xs);
-        const maxX = Math.max(...xs);
-        const minY = Math.min(...ys);
-        const maxY = Math.max(...ys);
-
-        return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-      }
-      case "text": {
-        const textShape = shape as TextShape;
-        const lines = textShape.text.split("\n");
-        const lineHeight = textShape.fontSize * 1.2;
-        const width = Math.max(...lines.map((line) => line.length * textShape.fontSize * 0.6), 100);
-        const height = lines.length * lineHeight;
-        return { x: textShape.x, y: textShape.y, width, height };
-      }
+    case "arrow":
+    case "line": {
+      const to = constrain ? snapAngle(start, end) : end;
+      return { ...base, fillColor: "transparent", type: tool, x: start.x, y: start.y, points: [start, to] };
     }
-  };
+    default:
+      return null;
+  }
+}
 
-  const isPointInShape = (point: Point, shape: Shape): boolean => {
-    if (shape.type === "arrow" || shape.type === "line") {
-      const pointsShape = shape as ArrowShape | LineShape;
-      if (pointsShape.points.length < 2) return false;
+function isMeaningful(shape: Shape) {
+  const b = getBounds(shape);
+  return b.width > 2 || b.height > 2;
+}
 
-      const threshold = Math.max(10, shape.strokeWidth * 2);
+function DrawingCanvasImpl(props: DrawingCanvasProps) {
+  const { shapes, selectedIds, view, live, tool } = props;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-      for (let i = 0; i < pointsShape.points.length - 1; i++) {
-        const p1 = pointsShape.points[i];
-        const p2 = pointsShape.points[i + 1];
+  const propsRef = useRef(props);
+  const size = useRef({ width: 0, height: 0, dpr: 1 });
+  const interaction = useRef<Interaction | null>(null);
+  const drafts = useRef(new Map<string, Shape | null>());
+  const marquee = useRef<Bounds | null>(null);
+  const spaceDown = useRef(false);
+  const frame = useRef(0);
 
-        const lineLengthSquared = Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [cursorTool, setCursorTool] = useState(tool);
+  if (cursorTool !== tool) {
+    setCursorTool(tool);
+    setCursor(null);
+  }
+  const [editor, setEditor] = useState<TextEditor | null>(null);
+  const editorRef = useRef(editor);
 
-        if (lineLengthSquared === 0) {
-          const dist = Math.sqrt(Math.pow(point.x - p1.x, 2) + Math.pow(point.y - p1.y, 2));
-          if (dist <= threshold) return true;
-          continue;
-        }
+  useLayoutEffect(() => {
+    propsRef.current = props;
+    editorRef.current = editor;
+  });
 
-        const t = Math.max(
-          0,
-          Math.min(
-            1,
-            ((point.x - p1.x) * (p2.x - p1.x) + (point.y - p1.y) * (p2.y - p1.y)) / lineLengthSquared
-          )
-        );
-
-        const projX = p1.x + t * (p2.x - p1.x);
-        const projY = p1.y + t * (p2.y - p1.y);
-
-        const dist = Math.sqrt(Math.pow(point.x - projX, 2) + Math.pow(point.y - projY, 2));
-        if (dist <= threshold) return true;
+  const render = useCallback(() => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      const ctx = canvasRef.current?.getContext("2d");
+      if (!ctx) return;
+      const p = propsRef.current;
+      const ed = editorRef.current;
+      const hidden = new Set<string>();
+      let sceneDrafts = drafts.current;
+      if (ed?.mode === "text") hidden.add(ed.id);
+      if (ed?.mode === "label") {
+        const shape = p.shapes.find((s) => s.id === ed.id);
+        if (shape) sceneDrafts = new Map(sceneDrafts).set(shape.id, { ...shape, label: undefined });
       }
-
-      return false;
-    }
-
-    const bounds = getShapeBounds(shape);
-    return (
-      point.x >= bounds.x &&
-      point.x <= bounds.x + bounds.width &&
-      point.y >= bounds.y &&
-      point.y <= bounds.y + bounds.height
-    );
-  };
-
-  const getResizeHandleAtPoint = (point: Point, shape: Shape): ResizeHandle | null => {
-    const bounds = getShapeBounds(shape);
-    const handleSize = 12;
-
-    const handles: { pos: ResizeHandle; x: number; y: number }[] = [
-      { pos: "nw", x: bounds.x - 4, y: bounds.y - 4 },
-      { pos: "n", x: bounds.x + bounds.width / 2, y: bounds.y - 4 },
-      { pos: "ne", x: bounds.x + bounds.width + 4, y: bounds.y - 4 },
-      { pos: "e", x: bounds.x + bounds.width + 4, y: bounds.y + bounds.height / 2 },
-      { pos: "se", x: bounds.x + bounds.width + 4, y: bounds.y + bounds.height + 4 },
-      { pos: "s", x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height + 4 },
-      { pos: "sw", x: bounds.x - 4, y: bounds.y + bounds.height + 4 },
-      { pos: "w", x: bounds.x - 4, y: bounds.y + bounds.height / 2 },
-    ];
-
-    for (const handle of handles) {
-      if (
-        point.x >= handle.x - handleSize / 2 &&
-        point.x <= handle.x + handleSize / 2 &&
-        point.y >= handle.y - handleSize / 2 &&
-        point.y <= handle.y + handleSize / 2
-      ) {
-        return handle.pos;
-      }
-    }
-    return null;
-  };
-
-  const getEndpointHandleAtPoint = (point: Point, shape: Shape): LineEndpointHandle | null => {
-    if (shape.type !== "arrow" && shape.type !== "line") return null;
-
-    const pointsShape = shape as ArrowShape | LineShape;
-    if (pointsShape.points.length < 2) return null;
-
-    const handleRadius = 10;
-    const startPoint = pointsShape.points[0];
-    const endPoint = pointsShape.points[pointsShape.points.length - 1];
-
-    const distToStart = Math.sqrt(Math.pow(point.x - startPoint.x, 2) + Math.pow(point.y - startPoint.y, 2));
-    if (distToStart <= handleRadius) return "start";
-
-    const distToEnd = Math.sqrt(Math.pow(point.x - endPoint.x, 2) + Math.pow(point.y - endPoint.y, 2));
-    if (distToEnd <= handleRadius) return "end";
-
-    return null;
-  };
-
-  const getCursorForHandle = (handle: ResizeHandle): string => {
-    const cursors: Record<ResizeHandle, string> = {
-      nw: "nwse-resize",
-      n: "ns-resize",
-      ne: "nesw-resize",
-      e: "ew-resize",
-      se: "nwse-resize",
-      s: "ns-resize",
-      sw: "nesw-resize",
-      w: "ew-resize",
-    };
-    return cursors[handle];
-  };
-
-  const redrawCanvas = useCallback(() => {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    ctx.setTransform(zoom, 0, 0, zoom, pan.x, pan.y);
-
-    shapes.forEach((shape) => {
-      const isBeingEdited = textInput?.isEditing && textInput.editingShapeId === shape.id;
-      drawShape(ctx, shape, false, isBeingEdited);
+      renderScene(ctx, size.current.dpr, {
+        view: p.view,
+        width: size.current.width,
+        height: size.current.height,
+        shapes: p.shapes,
+        drafts: sceneDrafts,
+        remote: p.live.remoteShapes(),
+        selected: new Set(p.selectedIds),
+        hiddenIds: hidden,
+        marquee: marquee.current,
+        cursors: p.live.cursors.values(),
+      });
     });
+  }, []);
 
-    if (currentShape) {
-      drawShape(ctx, currentShape, true);
-    }
-  }, [shapes, currentShape, zoom, pan, drawShape, textInput]);
+  useEffect(render, [render, shapes, selectedIds, view, editor]);
+  useEffect(() => live.subscribe(render), [live, render]);
 
-  const createShape = useCallback(
-    (startPoint: Point, currentPoint: Point): Shape | null => {
-      const baseShape = {
-        id: generateShapeId(),
-        strokeColor,
-        strokeWidth,
-        fillColor,
-        opacity,
-      };
-
-      switch (tool) {
-        case "rectangle": {
-          const x = Math.min(startPoint.x, currentPoint.x);
-          const y = Math.min(startPoint.y, currentPoint.y);
-          const width = Math.abs(currentPoint.x - startPoint.x);
-          const height = Math.abs(currentPoint.y - startPoint.y);
-
-          return {
-            ...baseShape,
-            type: "rectangle",
-            x,
-            y,
-            width,
-            height,
-          } as RectangleShape;
-        }
-
-        case "diamond": {
-          const x = Math.min(startPoint.x, currentPoint.x);
-          const y = Math.min(startPoint.y, currentPoint.y);
-          const width = Math.abs(currentPoint.x - startPoint.x);
-          const height = Math.abs(currentPoint.y - startPoint.y);
-
-          return {
-            ...baseShape,
-            type: "diamond",
-            x,
-            y,
-            width,
-            height,
-          } as DiamondShape;
-        }
-
-        case "ellipse": {
-          return {
-            ...baseShape,
-            type: "ellipse",
-            x: startPoint.x,
-            y: startPoint.y,
-            radiusX: Math.abs(currentPoint.x - startPoint.x),
-            radiusY: Math.abs(currentPoint.y - startPoint.y),
-          } as EllipseShape;
-        }
-
-        case "arrow": {
-          return {
-            ...baseShape,
-            type: "arrow",
-            x: startPoint.x,
-            y: startPoint.y,
-            points: [startPoint, currentPoint],
-            endArrowhead: "arrow",
-          } as ArrowShape;
-        }
-
-        case "line": {
-          return {
-            ...baseShape,
-            type: "line",
-            x: startPoint.x,
-            y: startPoint.y,
-            points: [startPoint, currentPoint],
-          } as LineShape;
-        }
-
-        default:
-          return null;
-      }
-    },
-    [tool, strokeColor, strokeWidth, fillColor, opacity]
-  );
-
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      const coords = getCanvasCoordinates(e);
-      if (tool === "hand" || e.button === 1) {
-        isPanningRef.current = true;
-        lastPanPointRef.current = { x: e.clientX, y: e.clientY };
-        return;
-      }
-      if (tool === "select") {
-        for (const shapeId of selectedIds) {
-          const shape = shapes.find((s) => s.id === shapeId);
-          if (shape && (shape.type === "arrow" || shape.type === "line")) {
-            const endpointHandle = getEndpointHandleAtPoint(coords, shape);
-            if (endpointHandle) {
-              const pointsShape = shape as ArrowShape | LineShape;
-              endpointDragRef.current = {
-                handle: endpointHandle,
-                shapeId: shape.id,
-                originalPoints: [...pointsShape.points],
-              };
-              setActiveEndpointHandle(endpointHandle);
-              return;
-            }
-          }
-        }
-
-        for (const shapeId of selectedIds) {
-          const shape = shapes.find((s) => s.id === shapeId);
-          if (shape && shape.type !== "arrow" && shape.type !== "line") {
-            const handle = getResizeHandleAtPoint(coords, shape);
-            if (handle) {
-              resizeStartRef.current = {
-                handle,
-                startPoint: coords,
-                originalBounds: getShapeBounds(shape),
-                shapeId: shape.id,
-              };
-              setActiveHandle(handle);
-              return;
-            }
-          }
-        }
-
-        const clickedShape = [...shapes].reverse().find((s) => isPointInShape(coords, s));
-        if (clickedShape) {
-          if (e.altKey) {
-            const shapesToDuplicate = selectedIds.includes(clickedShape.id)
-              ? shapes.filter((s) => selectedIds.includes(s.id))
-              : [clickedShape];
-
-            originalShapesBeforeDuplicateRef.current = [...shapes];
-
-            const duplicates = shapesToDuplicate.map((shape) => ({
-              ...shape,
-              id: generateShapeId(),
-            }));
-
-            const newShapes = [...shapes, ...duplicates];
-            onSetLiveShapes(() => newShapes);
-
-            onSetSelection(duplicates.map((d) => d.id));
-
-            isDuplicatingRef.current = true;
-            isDraggingShapesRef.current = true;
-            dragStartRef.current = coords;
-          } else {
-            onSelectShape(clickedShape.id, e.shiftKey);
-            isDraggingShapesRef.current = true;
-            dragStartRef.current = coords;
-          }
-        } else {
-          onDeselectAll();
-          selectionStartRef.current = coords;
-          setSelectionBox({ x: coords.x, y: coords.y, width: 0, height: 0 });
-        }
-        return;
-      }
-      if (tool === "eraser") {
-        const shapeToDelete = [...shapes].reverse().find((s) => isPointInShape(coords, s));
-        if (shapeToDelete) {
-          onDeleteShape(shapeToDelete.id);
-        }
-        return;
-      }
-      if (tool === "pencil") {
-        const pencilShape: PencilShape = {
-          id: generateShapeId(),
-          type: "pencil",
-          x: coords.x,
-          y: coords.y,
-          strokeColor,
-          strokeWidth,
-          fillColor,
-          opacity,
-          points: [coords],
-        };
-        onStartDrawing(coords);
-        onUpdateDrawing(coords, pencilShape);
-        return;
-      }
-      if (["rectangle", "diamond", "ellipse", "arrow", "line"].includes(tool)) {
-        selectionStartRef.current = null;
-        setSelectionBox(null);
-        isDraggingShapesRef.current = false;
-        dragStartRef.current = null;
-
-        onStartDrawing(coords);
-      }
-    },
-    [
-      tool,
-      shapes,
-      selectedIds,
-      getCanvasCoordinates,
-      onStartDrawing,
-      onUpdateDrawing,
-      onSelectShape,
-      onDeselectAll,
-      onDeleteShape,
-      strokeColor,
-      strokeWidth,
-      fillColor,
-      opacity,
-    ]
-  );
-
-  const handleMouseMove = useCallback(
-    (e: React.MouseEvent) => {
-      if (isPanningRef.current && lastPanPointRef.current) {
-        const dx = e.clientX - lastPanPointRef.current.x;
-        const dy = e.clientY - lastPanPointRef.current.y;
-        onPanChange({ x: pan.x + dx, y: pan.y + dy });
-        lastPanPointRef.current = { x: e.clientX, y: e.clientY };
-        return;
-      }
-
-      if (tool === "select" && endpointDragRef.current) {
-        const coords = getCanvasCoordinates(e);
-        const { handle, shapeId } = endpointDragRef.current;
-
-        onSetLiveShapes((prevShapes) =>
-          prevShapes.map((shape) => {
-            if (shape.id !== shapeId) return shape;
-            if (shape.type !== "arrow" && shape.type !== "line") return shape;
-
-            const pointsShape = shape as ArrowShape | LineShape;
-            const newPoints = [...pointsShape.points];
-
-            if (handle === "start") {
-              newPoints[0] = coords;
-            } else {
-              newPoints[newPoints.length - 1] = coords;
-            }
-
-            return { ...pointsShape, points: newPoints } as Shape;
-          })
-        );
-        return;
-      }
-
-      if (tool === "select" && resizeStartRef.current) {
-        const coords = getCanvasCoordinates(e);
-        const { handle, startPoint, originalBounds, shapeId } = resizeStartRef.current;
-        const dx = coords.x - startPoint.x;
-        const dy = coords.y - startPoint.y;
-
-        onSetLiveShapes((prevShapes) =>
-          prevShapes.map((shape) => {
-            if (shape.id !== shapeId) return shape;
-
-            let newX = originalBounds.x;
-            let newY = originalBounds.y;
-            let newWidth = originalBounds.width;
-            let newHeight = originalBounds.height;
-
-            switch (handle) {
-              case "nw":
-                newX = originalBounds.x + dx;
-                newY = originalBounds.y + dy;
-                newWidth = originalBounds.width - dx;
-                newHeight = originalBounds.height - dy;
-                break;
-              case "n":
-                newY = originalBounds.y + dy;
-                newHeight = originalBounds.height - dy;
-                break;
-              case "ne":
-                newY = originalBounds.y + dy;
-                newWidth = originalBounds.width + dx;
-                newHeight = originalBounds.height - dy;
-                break;
-              case "e":
-                newWidth = originalBounds.width + dx;
-                break;
-              case "se":
-                newWidth = originalBounds.width + dx;
-                newHeight = originalBounds.height + dy;
-                break;
-              case "s":
-                newHeight = originalBounds.height + dy;
-                break;
-              case "sw":
-                newX = originalBounds.x + dx;
-                newWidth = originalBounds.width - dx;
-                newHeight = originalBounds.height + dy;
-                break;
-              case "w":
-                newX = originalBounds.x + dx;
-                newWidth = originalBounds.width - dx;
-                break;
-            }
-
-            const minSize = 10;
-            if (newWidth < minSize) {
-              if (handle.includes("w")) {
-                newX = originalBounds.x + originalBounds.width - minSize;
-              }
-              newWidth = minSize;
-            }
-            if (newHeight < minSize) {
-              if (handle.includes("n")) {
-                newY = originalBounds.y + originalBounds.height - minSize;
-              }
-              newHeight = minSize;
-            }
-
-            switch (shape.type) {
-              case "rectangle":
-              case "diamond":
-                return { ...shape, x: newX, y: newY, width: newWidth, height: newHeight } as Shape;
-              case "ellipse":
-                return {
-                  ...shape,
-                  x: newX + newWidth / 2,
-                  y: newY + newHeight / 2,
-                  radiusX: newWidth / 2,
-                  radiusY: newHeight / 2,
-                } as Shape;
-              case "text": {
-                const textShape = shape as TextShape;
-                const deltaY = newHeight - originalBounds.height;
-                const scaleFactor = 0.1;
-                const newFontSize = Math.max(
-                  8,
-                  Math.min(200, Math.round(textShape.fontSize + deltaY * scaleFactor))
-                );
-                return {
-                  ...textShape,
-                  x: newX,
-                  y: newY,
-                  fontSize: newFontSize,
-                } as Shape;
-              }
-              case "arrow":
-              case "line":
-              case "pencil": {
-                const pointsShape = shape as ArrowShape | LineShape | PencilShape;
-                const safeWidth = Math.max(originalBounds.width, 10);
-                const safeHeight = Math.max(originalBounds.height, 10);
-                const scaleX = Math.min(5, Math.max(0.2, newWidth / safeWidth));
-                const scaleY = Math.min(5, Math.max(0.2, newHeight / safeHeight));
-
-                const newPoints = pointsShape.points.map((p) => ({
-                  x: newX + (p.x - originalBounds.x) * scaleX,
-                  y: newY + (p.y - originalBounds.y) * scaleY,
-                }));
-                return { ...pointsShape, points: newPoints } as Shape;
-              }
-              default:
-                return shape;
-            }
-          })
-        );
-        return;
-      }
-
-      if (tool === "select" && isDraggingShapesRef.current && dragStartRef.current) {
-        const coords = getCanvasCoordinates(e);
-        const dx = coords.x - dragStartRef.current.x;
-        const dy = coords.y - dragStartRef.current.y;
-        dragStartRef.current = coords;
-
-        onSetLiveShapes((prevShapes) =>
-          prevShapes.map((shape) => {
-            if (!selectedIds.includes(shape.id)) return shape;
-
-            const movePoints = (points: Point[]) => points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-
-            switch (shape.type) {
-              case "rectangle":
-              case "diamond":
-                return { ...shape, x: shape.x + dx, y: shape.y + dy } as Shape;
-              case "ellipse":
-                return { ...shape, x: shape.x + dx, y: shape.y + dy } as Shape;
-              case "text":
-                return { ...shape, x: shape.x + dx, y: shape.y + dy } as Shape;
-              case "arrow":
-              case "line":
-              case "pencil":
-                return { ...shape, points: movePoints((shape as any).points) } as Shape;
-              default:
-                return shape;
-            }
-          })
-        );
-        return;
-      }
-
-      if (tool === "select" && selectionStartRef.current) {
-        const coords = getCanvasCoordinates(e);
-        const x = Math.min(selectionStartRef.current.x, coords.x);
-        const y = Math.min(selectionStartRef.current.y, coords.y);
-        const width = Math.abs(coords.x - selectionStartRef.current.x);
-        const height = Math.abs(coords.y - selectionStartRef.current.y);
-        setSelectionBox({ x, y, width, height });
-
-        const selected = shapes
-          .filter((shape) => {
-            const b = getShapeBounds(shape);
-            return b.x < x + width && b.x + b.width > x && b.y < y + height && b.y + b.height > y;
-          })
-          .map((s) => s.id);
-
-        onSetSelection(selected);
-        return;
-      }
-
-      if (!isDrawing || !startPoint) return;
-
-      const coords = getCanvasCoordinates(e);
-
-      if (tool === "pencil" && currentShape?.type === "pencil") {
-        const updatedPencil: PencilShape = {
-          ...(currentShape as PencilShape),
-          points: [...(currentShape as PencilShape).points, coords],
-        };
-        onUpdateDrawing(coords, updatedPencil);
-        return;
-      }
-
-      const shape = createShape(startPoint, coords);
-      if (shape) {
-        onUpdateDrawing(coords, shape);
-      }
-    },
-    [
-      isDrawing,
-      startPoint,
-      tool,
-      currentShape,
-      pan,
-      getCanvasCoordinates,
-      createShape,
-      onUpdateDrawing,
-      onPanChange,
-      onSetLiveShapes,
-      selectedIds,
-      onSetSelection,
-      shapes,
-    ]
-  );
-
-  const handleMouseUp = useCallback(() => {
-    if (isPanningRef.current) {
-      isPanningRef.current = false;
-      lastPanPointRef.current = null;
-      return;
-    }
-    if (tool === "select" && endpointDragRef.current) {
-      endpointDragRef.current = null;
-      setActiveEndpointHandle(null);
-      onCommitShapes(shapes);
-      return;
-    }
-    if (tool === "select" && resizeStartRef.current) {
-      resizeStartRef.current = null;
-      setActiveHandle(null);
-      onCommitShapes(shapes);
-      return;
-    }
-    if (tool === "select" && isDraggingShapesRef.current) {
-      isDraggingShapesRef.current = false;
-      dragStartRef.current = null;
-      isDuplicatingRef.current = false;
-      originalShapesBeforeDuplicateRef.current = null;
-      onCommitShapes(shapes);
-      return;
-    }
-    if (tool === "select" && selectionStartRef.current) {
-      selectionStartRef.current = null;
-      setSelectionBox(null);
-      return;
-    }
-    if (currentShape) {
-      const bounds = getShapeBounds(currentShape);
-      if (bounds.width > 2 || bounds.height > 2 || currentShape.type === "pencil") {
-        onAddShape(currentShape);
-      }
-    }
-
-    onFinishDrawing();
-  }, [currentShape, onAddShape, onFinishDrawing, onCommitShapes, shapes, tool]);
-  const handleWheel = useCallback(
-    (e: WheelEvent) => {
-      e.preventDefault();
-
-      if (e.ctrlKey || e.metaKey) {
-        const delta = e.deltaY > 0 ? 0.9 : 1.1;
-        const newZoom = Math.max(0.1, Math.min(5, zoom * delta));
-        const rect = canvasRef.current?.getBoundingClientRect();
-        if (rect) {
-          const mouseX = e.clientX - rect.left;
-          const mouseY = e.clientY - rect.top;
-
-          const newPanX = mouseX - (mouseX - pan.x) * (newZoom / zoom);
-          const newPanY = mouseY - (mouseY - pan.y) * (newZoom / zoom);
-
-          onPanChange({ x: newPanX, y: newPanY });
-        }
-
-        onSetZoom(newZoom);
-      } else {
-        onPanChange({
-          x: pan.x - e.deltaX,
-          y: pan.y - e.deltaY,
-        });
-      }
-    },
-    [zoom, pan, onPanChange, onSetZoom]
-  );
-  useEffect(() => {
-    const updateCanvasSize = () => {
-      const canvas = canvasRef.current;
-      const container = containerRef.current;
-      if (!canvas || !container) return;
-
-      canvas.width = container.clientWidth;
-      canvas.height = container.clientHeight;
-      redrawCanvas();
-    };
-
-    updateCanvasSize();
-    window.addEventListener("resize", updateCanvasSize);
-    return () => window.removeEventListener("resize", updateCanvasSize);
-  }, [redrawCanvas]);
-  useEffect(() => {
-    redrawCanvas();
-  }, [redrawCanvas]);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const observer = new ResizeObserver(() => {
+      const dpr = window.devicePixelRatio || 1;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      size.current = { width, height, dpr };
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      render();
+    });
+    observer.observe(canvas);
+    void document.fonts?.ready.then(() => {
+      resetTextMetrics();
+      render();
+    });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    };
+  }, [render]);
 
-    canvas.addEventListener("wheel", handleWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", handleWheel);
-  }, [handleWheel]);
+  const toBoard = useCallback((clientX: number, clientY: number): Point => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const { zoom, pan } = propsRef.current.view;
+    return { x: (clientX - rect.left - pan.x) / zoom, y: (clientY - rect.top - pan.y) / zoom };
+  }, []);
 
-  const getCursor = () => {
-    if (activeHandle) {
-      return getCursorForHandle(activeHandle);
-    }
-    if (activeEndpointHandle) {
-      return "move";
-    }
-    switch (tool) {
-      case "hand":
-        return isPanningRef.current ? "grabbing" : "grab";
-      case "select":
-        return "default";
-      case "eraser":
-        return "crosshair";
-      case "text":
-        return "text";
-      default:
-        return "crosshair";
-    }
+  const toScreen = (p: Point) => ({ x: p.x * view.zoom + view.pan.x, y: p.y * view.zoom + view.pan.y });
+
+  const publishPreview = () => {
+    const previews: Shape[] = [];
+    for (const shape of drafts.current.values()) if (shape) previews.push(shape);
+    propsRef.current.onPreview(previews);
   };
 
-  const TEXT_SIZE_MAP = {
-    xs: 14,
-    md: 18,
-    lg: 28,
-    xxl: 42,
-  };
+  const cancelInteraction = useCallback(() => {
+    const hadDrafts = drafts.current.size > 0;
+    interaction.current = null;
+    drafts.current.clear();
+    marquee.current = null;
+    if (hadDrafts) propsRef.current.onPreview([]);
+    render();
+  }, [render]);
 
-  const measureTextDimensions = useCallback(
-    (text: string, fontSize: number): { width: number; height: number } => {
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext("2d");
-      if (!ctx) return { width: 100, height: fontSize * 1.2 };
-
-      ctx.font = `${fontSize}px sans-serif`;
-      const lines = text.split("\n");
-      const lineHeight = fontSize * 1.2;
-      const maxWidth = Math.max(...lines.map((line) => ctx.measureText(line).width));
-      const totalHeight = lines.length * lineHeight;
-
-      return { width: maxWidth + 20, height: totalHeight + 20 };
-    },
-    []
-  );
-
-  const handleTextSubmit = useCallback(() => {
-    if (!textInput) {
-      return;
-    }
-
-    if (textInput.editingShapeId && textInput.editingType === "text") {
-      if (textInput.text.trim()) {
-        onUpdateShape(textInput.editingShapeId, { text: textInput.text } as Partial<TextShape>);
+  // Space-to-pan and Escape-to-cancel are local to the canvas; other shortcuts live on the page.
+  useEffect(() => {
+    const isTyping = (e: KeyboardEvent) =>
+      e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+    const down = (e: KeyboardEvent) => {
+      if (isTyping(e)) return;
+      if (e.key === " " && !spaceDown.current) {
+        e.preventDefault();
+        spaceDown.current = true;
+        setCursor("grab");
       }
-      setTextInput(null);
-      return;
-    }
-
-    if (textInput.editingShapeId && textInput.editingType === "label") {
-      const fontSize = TEXT_SIZE_MAP[textSize];
-      const labelText = textInput.text.trim();
-
-      if (labelText) {
-        const textDimensions = measureTextDimensions(labelText, fontSize);
-        const shape = shapes.find((s) => s.id === textInput.editingShapeId);
-
-        if (shape) {
-          const updates: Partial<Shape> = {
-            label: labelText,
-            labelFontSize: fontSize,
-          };
-
-          if (shape.type === "rectangle" || shape.type === "diamond") {
-            const rectShape = shape as RectangleShape | DiamondShape;
-            if (textDimensions.width > rectShape.width) {
-              (updates as any).width = textDimensions.width;
-            }
-            if (textDimensions.height > rectShape.height) {
-              (updates as any).height = textDimensions.height;
-            }
-          } else if (shape.type === "ellipse") {
-            const ellipseShape = shape as EllipseShape;
-            const neededRadiusX = textDimensions.width / 2;
-            const neededRadiusY = textDimensions.height / 2;
-            if (neededRadiusX > ellipseShape.radiusX) {
-              (updates as any).radiusX = neededRadiusX;
-            }
-            if (neededRadiusY > ellipseShape.radiusY) {
-              (updates as any).radiusY = neededRadiusY;
-            }
-          }
-
-          onUpdateShape(textInput.editingShapeId, updates);
-        }
-      } else {
-        onUpdateShape(textInput.editingShapeId, {
-          label: undefined,
-          labelFontSize: undefined,
-        });
+      if (e.key === "Escape" && interaction.current) cancelInteraction();
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key === " ") {
+        spaceDown.current = false;
+        setCursor(null);
       }
-
-      setTextInput(null);
-      return;
-    }
-
-    if (textInput.text.trim()) {
-      const fontSize = TEXT_SIZE_MAP[textSize];
-      const textShape: TextShape = {
-        id: generateShapeId(),
-        type: "text",
-        x: textInput.x,
-        y: textInput.y,
-        strokeColor,
-        strokeWidth,
-        fillColor,
-        opacity,
-        text: textInput.text,
-        fontSize,
-        fontFamily: "sans-serif",
-        textAlign: "left",
-      };
-      onAddShape(textShape);
-    }
-    setTextInput(null);
-  }, [
-    textInput,
-    strokeColor,
-    strokeWidth,
-    fillColor,
-    opacity,
-    onAddShape,
-    onUpdateShape,
-    textSize,
-    measureTextDimensions,
-    shapes,
-  ]);
-
-  const handleDoubleClick = useCallback(
-    (e: React.MouseEvent) => {
-      const coords = getCanvasCoordinates(e);
-
-      const clickedTextShape = [...shapes]
-        .reverse()
-        .find((s) => s.type === "text" && isPointInShape(coords, s)) as TextShape | undefined;
-
-      if (clickedTextShape) {
-        const bounds = getShapeBounds(clickedTextShape);
-        setTextInput({
-          x: clickedTextShape.x,
-          y: clickedTextShape.y,
-          text: clickedTextShape.text,
-          isEditing: true,
-          editingShapeId: clickedTextShape.id,
-          editingType: "text",
-        });
-        return;
-      }
-
-      const clickedShape = [...shapes]
-        .reverse()
-        .find((s) => ["rectangle", "diamond", "ellipse"].includes(s.type) && isPointInShape(coords, s));
-
-      if (clickedShape) {
-        const bounds = getShapeBounds(clickedShape);
-        setTextInput({
-          x: bounds.x + bounds.width / 2,
-          y: bounds.y + bounds.height / 2,
-          text: clickedShape.label || "",
-          isEditing: true,
-          editingShapeId: clickedShape.id,
-          editingType: "label",
-        });
-        return;
-      }
-
-      setTextInput({
-        x: coords.x,
-        y: coords.y,
-        text: "",
-        isEditing: true,
-      });
-    },
-    [getCanvasCoordinates, shapes]
-  );
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, [cancelInteraction]);
 
   useEffect(() => {
-    if (textInput?.isEditing && textInputRef.current) {
-      textInputRef.current.focus();
-      textInputRef.current.setSelectionRange(
-        textInputRef.current.value.length,
-        textInputRef.current.value.length
-      );
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const { zoom, pan } = propsRef.current.view;
+      if (e.ctrlKey || e.metaKey) {
+        const rect = canvas.getBoundingClientRect();
+        const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * Math.exp(-e.deltaY * 0.01)));
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        propsRef.current.onViewChange({
+          zoom: next,
+          pan: { x: mx - ((mx - pan.x) * next) / zoom, y: my - ((my - pan.y) * next) / zoom },
+        });
+      } else {
+        const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
+        const dy = e.shiftKey && !e.deltaX ? 0 : e.deltaY;
+        propsRef.current.onViewChange({ zoom, pan: { x: pan.x - dx, y: pan.y - dy } });
+      }
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const selectedShapes = () => {
+    const ids = new Set(propsRef.current.selectedIds);
+    return propsRef.current.shapes.filter((s) => ids.has(s.id));
+  };
+
+  const eraseAt = (p: Point) => {
+    const { shapes: all, view: v } = propsRef.current;
+    const visible = all.filter((s) => drafts.current.get(s.id) !== null);
+    const hit = shapeAt(visible, p, HIT_TOLERANCE / v.zoom);
+    if (hit) {
+      drafts.current.set(hit.id, null);
+      render();
     }
-  }, [textInput?.isEditing]);
+  };
+
+  const openEditor = (next: TextEditor) => {
+    setEditor(next);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+
+  const editAt = (p: Point) => {
+    const { shapes: all, view: v, style } = propsRef.current;
+    const hit = shapeAt(all, p, HIT_TOLERANCE / v.zoom);
+    if (hit?.type === "text") {
+      openEditor({
+        mode: "text",
+        id: hit.id,
+        x: hit.x,
+        y: hit.y,
+        value: hit.text,
+        fontSize: hit.fontSize,
+        color: hit.strokeColor,
+      });
+      return;
+    }
+    if (hit && (hit.type === "rectangle" || hit.type === "diamond" || hit.type === "ellipse")) {
+      const b = getBounds(hit);
+      openEditor({
+        mode: "label",
+        id: hit.id,
+        x: b.x + b.width / 2,
+        y: b.y + b.height / 2,
+        value: hit.label ?? "",
+        fontSize: hit.labelFontSize ?? style.fontSize,
+        color: hit.strokeColor,
+      });
+      return;
+    }
+    openEditor({
+      mode: "new",
+      id: generateShapeId(),
+      x: p.x,
+      y: p.y,
+      value: "",
+      fontSize: style.fontSize,
+      color: style.strokeColor,
+    });
+  };
+
+  const commitEditor = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    // Pointer-down and the textarea's blur both commit; clear first so only one wins.
+    editorRef.current = null;
+    setEditor(null);
+    const { shapes: all, style, onCommit, onSelect, onToolChange } = propsRef.current;
+    const text = ed.value.replace(/\s+$/, "");
+    const existing = all.find((s) => s.id === ed.id);
+
+    if (ed.mode === "new") {
+      if (!text.trim()) return;
+      const shape: TextShape = {
+        id: ed.id,
+        type: "text",
+        ...baseStyle(style),
+        fillColor: "transparent",
+        x: ed.x,
+        y: ed.y,
+        text,
+        fontSize: ed.fontSize,
+        fontFamily: FONT_FAMILY,
+        textAlign: "left",
+      };
+      onCommit([{ id: shape.id, shape }]);
+      onSelect([shape.id]);
+      onToolChange("select");
+      return;
+    }
+
+    if (!existing) return;
+    if (ed.mode === "text" && existing.type === "text") {
+      if (text === existing.text) return;
+      onCommit([{ id: existing.id, shape: text.trim() ? { ...existing, text } : null }]);
+      return;
+    }
+
+    if (ed.mode === "label") {
+      const label = text.trim() ? text : undefined;
+      if (label === existing.label) return;
+      let next: Shape = { ...existing, label, labelFontSize: label ? ed.fontSize : undefined };
+      if (label) {
+        const need = measureText(label, ed.fontSize, FONT_FAMILY);
+        const b = getBounds(existing);
+        const width = Math.max(b.width, need.width + 24);
+        const height = Math.max(b.height, need.height + 24);
+        if (width !== b.width || height !== b.height) {
+          next = fitShape(next, b, {
+            x: b.x + (b.width - width) / 2,
+            y: b.y + (b.height - height) / 2,
+            width,
+            height,
+          });
+        }
+      }
+      onCommit([{ id: existing.id, shape: next }]);
+    }
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button === 2) return;
+    if (editorRef.current) {
+      commitEditor();
+      if (propsRef.current.tool !== "text") return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = toBoard(e.clientX, e.clientY);
+    const { tool: active, view: v, shapes: all, selectedIds: ids, style, onSelect } = propsRef.current;
+
+    if (e.button === 1 || active === "hand" || spaceDown.current) {
+      interaction.current = { kind: "pan", last: { x: e.clientX, y: e.clientY } };
+      setCursor("grabbing");
+      return;
+    }
+
+    if (active === "eraser") {
+      interaction.current = { kind: "erase" };
+      eraseAt(p);
+      return;
+    }
+
+    if (active === "text") {
+      e.preventDefault();
+      editAt(p);
+      return;
+    }
+
+    if (active === "pencil") {
+      const id = generateShapeId();
+      interaction.current = { kind: "pencil", id, points: [p] };
+      drafts.current.set(id, {
+        id,
+        type: "pencil",
+        ...baseStyle(style),
+        fillColor: "transparent",
+        x: p.x,
+        y: p.y,
+        points: [p],
+      });
+      render();
+      return;
+    }
+
+    if (SHAPE_TOOLS.has(active)) {
+      onSelect([]);
+      interaction.current = { kind: "create", id: generateShapeId(), start: p };
+      return;
+    }
+
+    // Select tool.
+    const selected = selectedShapes();
+    const tolerance = HIT_TOLERANCE / v.zoom;
+    if (selected.length === 1) {
+      const only = selected[0]!;
+      if (only.type === "line" || only.type === "arrow") {
+        const pts = only.points;
+        const near = (q: Point) => Math.hypot(q.x - p.x, q.y - p.y) <= 8 / v.zoom;
+        const end = near(pts[0]!) ? "start" : near(pts[pts.length - 1]!) ? "end" : null;
+        if (end) {
+          interaction.current = { kind: "endpoint", original: only, end };
+          return;
+        }
+      } else {
+        const handle = handleAt(p, getBounds(only), v.zoom);
+        if (handle) {
+          interaction.current = { kind: "resize", start: p, original: only, bounds: getBounds(only), handle };
+          return;
+        }
+      }
+    }
+
+    const hit = shapeAt(all, p, tolerance);
+    const groupBounds = selected.length > 1 ? unionBounds(selected) : null;
+    const inGroup =
+      groupBounds &&
+      p.x >= groupBounds.x &&
+      p.x <= groupBounds.x + groupBounds.width &&
+      p.y >= groupBounds.y &&
+      p.y <= groupBounds.y + groupBounds.height;
+
+    if (!hit && !inGroup) {
+      const base = e.shiftKey ? ids : [];
+      if (!e.shiftKey) onSelect([]);
+      interaction.current = { kind: "marquee", start: p, base };
+      return;
+    }
+
+    let moving = selected;
+    if (hit && !ids.includes(hit.id)) {
+      moving = e.shiftKey ? [...selected, hit] : [hit];
+      onSelect(moving.map((s) => s.id));
+    } else if (hit && e.shiftKey) {
+      onSelect(ids.filter((id) => id !== hit.id));
+      return;
+    }
+
+    if (e.altKey) {
+      const copies = moving.map((s) => ({ ...s, id: generateShapeId() }));
+      for (const copy of copies) drafts.current.set(copy.id, copy);
+      onSelect(copies.map((c) => c.id));
+      interaction.current = { kind: "move", start: p, originals: copies, duplicate: true, moved: false };
+      render();
+      return;
+    }
+    interaction.current = { kind: "move", start: p, originals: moving, duplicate: false, moved: false };
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const p = toBoard(e.clientX, e.clientY);
+    const { onCursor, view: v, onViewChange, tool: active, style } = propsRef.current;
+    onCursor(p);
+    const current = interaction.current;
+
+    if (!current) {
+      if (active === "select" && !spaceDown.current) updateHoverCursor(p);
+      return;
+    }
+
+    switch (current.kind) {
+      case "pan": {
+        const dx = e.clientX - current.last.x;
+        const dy = e.clientY - current.last.y;
+        current.last = { x: e.clientX, y: e.clientY };
+        onViewChange({ zoom: v.zoom, pan: { x: v.pan.x + dx, y: v.pan.y + dy } });
+        return;
+      }
+      case "create": {
+        const shape = createShape(active, current.id, current.start, p, style, e.shiftKey);
+        if (shape) drafts.current.set(current.id, shape);
+        break;
+      }
+      case "pencil": {
+        const last = current.points[current.points.length - 1]!;
+        if (Math.hypot(p.x - last.x, p.y - last.y) * v.zoom < 1.5) return;
+        current.points.push(p);
+        const draft = drafts.current.get(current.id);
+        if (draft) drafts.current.set(current.id, { ...draft, points: current.points } as Shape);
+        break;
+      }
+      case "move": {
+        let dx = p.x - current.start.x;
+        let dy = p.y - current.start.y;
+        if (e.shiftKey) {
+          if (Math.abs(dx) > Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
+        current.moved = current.moved || Math.hypot(dx, dy) * v.zoom > 1;
+        for (const s of current.originals) drafts.current.set(s.id, moveShape(s, dx, dy));
+        break;
+      }
+      case "resize": {
+        const to = resizeBounds(
+          current.bounds,
+          current.handle,
+          p.x - current.start.x,
+          p.y - current.start.y,
+          e.shiftKey
+        );
+        drafts.current.set(current.original.id, fitShape(current.original, current.bounds, to));
+        break;
+      }
+      case "endpoint": {
+        const pts = current.original.points.slice();
+        const index = current.end === "start" ? 0 : pts.length - 1;
+        const anchor = current.end === "start" ? pts[pts.length - 1]! : pts[0]!;
+        pts[index] = e.shiftKey ? snapAngle(anchor, p) : p;
+        drafts.current.set(current.original.id, {
+          ...current.original,
+          x: pts[0]!.x,
+          y: pts[0]!.y,
+          points: pts,
+        } as Shape);
+        break;
+      }
+      case "marquee": {
+        const box = normalize({
+          x: current.start.x,
+          y: current.start.y,
+          width: p.x - current.start.x,
+          height: p.y - current.start.y,
+        });
+        marquee.current = box;
+        const inside = propsRef.current.shapes
+          .filter((s) => {
+            const b = getBounds(s);
+            return (
+              b.x >= box.x &&
+              b.y >= box.y &&
+              b.x + b.width <= box.x + box.width &&
+              b.y + b.height <= box.y + box.height
+            );
+          })
+          .map((s) => s.id);
+        const next = Array.from(new Set([...current.base, ...inside]));
+        const prev = propsRef.current.selectedIds;
+        if (next.length !== prev.length || next.some((id, i) => id !== prev[i]))
+          propsRef.current.onSelect(next);
+        render();
+        return;
+      }
+      case "erase":
+        eraseAt(p);
+        return;
+    }
+    render();
+    publishPreview();
+  };
+
+  const updateHoverCursor = (p: Point) => {
+    const { view: v, shapes: all } = propsRef.current;
+    const selected = selectedShapes();
+    let next: string | null = null;
+    if (selected.length === 1 && selected[0]!.type !== "line" && selected[0]!.type !== "arrow") {
+      const handle = handleAt(p, getBounds(selected[0]!), v.zoom);
+      if (handle) next = HANDLE_CURSORS[handle];
+    }
+    if (!next && shapeAt(all, p, HIT_TOLERANCE / v.zoom)) next = "move";
+    setCursor((c) => (c === next ? c : next));
+  };
+
+  const onPointerUp = () => {
+    const current = interaction.current;
+    if (!current) return;
+    const { onCommit, onSelect, onToolChange, shapes: all } = propsRef.current;
+    const ops: ShapeOp[] = [];
+
+    switch (current.kind) {
+      case "pan":
+        setCursor(spaceDown.current ? "grab" : null);
+        break;
+      case "create": {
+        const shape = drafts.current.get(current.id);
+        if (shape && isMeaningful(shape)) {
+          ops.push({ id: shape.id, shape });
+          onSelect([shape.id]);
+          onToolChange("select");
+        }
+        break;
+      }
+      case "pencil": {
+        const shape = drafts.current.get(current.id);
+        if (shape) ops.push({ id: shape.id, shape });
+        break;
+      }
+      case "move":
+        if (current.moved || current.duplicate) {
+          for (const s of current.originals) {
+            const moved = drafts.current.get(s.id);
+            if (moved) ops.push({ id: s.id, shape: moved });
+          }
+        }
+        break;
+      case "resize":
+      case "endpoint": {
+        const shape = drafts.current.get(current.original.id);
+        if (shape) ops.push({ id: shape.id, shape });
+        break;
+      }
+      case "erase":
+        for (const [id, shape] of drafts.current)
+          if (shape === null && all.some((s) => s.id === id)) ops.push({ id, shape: null });
+        break;
+    }
+
+    if (ops.length) onCommit(ops);
+    cancelInteraction();
+  };
+
+  const onDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (propsRef.current.tool !== "select") return;
+    editAt(toBoard(e.clientX, e.clientY));
+  };
+
+  const editorStyle = (): React.CSSProperties | undefined => {
+    if (!editor) return undefined;
+    const pos = toScreen({ x: editor.x, y: editor.y });
+    const fontSize = editor.fontSize * view.zoom;
+    return {
+      left: pos.x,
+      top: pos.y,
+      fontSize,
+      lineHeight: `${lineHeight(fontSize)}px`,
+      color: editor.color,
+      transform: editor.mode === "label" ? "translate(-50%, -50%)" : undefined,
+      textAlign: editor.mode === "label" ? "center" : "left",
+    };
+  };
 
   return (
-    <div ref={containerRef} className="absolute inset-0 overflow-hidden" style={{ cursor: getCursor() }}>
+    <div className="absolute inset-0 overflow-hidden" style={{ cursor: cursor ?? TOOL_CURSORS[tool] }}>
       <canvas
         ref={canvasRef}
-        className="bg-canvas-background absolute inset-0"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        onDoubleClick={handleDoubleClick}
+        className="absolute inset-0 h-full w-full touch-none select-none"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={cancelInteraction}
+        onPointerLeave={() => propsRef.current.onCursor(null)}
+        onDoubleClick={onDoubleClick}
+        onContextMenu={(e) => e.preventDefault()}
       />
-
-      {selectionBox && (
-        <div
-          className="pointer-events-none absolute border-2 border-dashed border-indigo-500 bg-indigo-500/10"
-          style={{
-            left: selectionBox.x * zoom + pan.x,
-            top: selectionBox.y * zoom + pan.y,
-            width: selectionBox.width * zoom,
-            height: selectionBox.height * zoom,
+      {editor && (
+        <textarea
+          ref={textareaRef}
+          value={editor.value}
+          rows={1}
+          spellCheck={false}
+          aria-label="Text"
+          className="absolute m-0 [field-sizing:content] min-w-4 resize-none overflow-hidden border-0 bg-transparent p-0 font-sans whitespace-pre caret-sky outline-none"
+          style={editorStyle()}
+          onChange={(e) => setEditor({ ...editor, value: e.target.value })}
+          onBlur={commitEditor}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+              e.preventDefault();
+              commitEditor();
+            }
           }}
         />
       )}
-
-      {textInput &&
-        textInput.isEditing &&
-        (() => {
-          let fontSize = TEXT_SIZE_MAP[textSize];
-          if (textInput.editingShapeId && textInput.editingType === "text") {
-            const editingShape = shapes.find((s) => s.id === textInput.editingShapeId) as
-              | TextShape
-              | undefined;
-            if (editingShape) {
-              fontSize = editingShape.fontSize;
-            }
-          } else if (textInput.editingShapeId && textInput.editingType === "label") {
-            const editingShape = shapes.find((s) => s.id === textInput.editingShapeId);
-            if (editingShape?.labelFontSize) {
-              fontSize = editingShape.labelFontSize;
-            }
-          }
-
-          const isLabel = textInput.editingType === "label";
-
-          return (
-            <textarea
-              ref={textInputRef}
-              className={`absolute resize-none whitespace-pre border-none bg-transparent text-white outline-none ${
-                isLabel ? "text-center" : ""
-              }`}
-              style={{
-                left: textInput.x * zoom + pan.x,
-                top: textInput.y * zoom + pan.y,
-                fontSize: `${fontSize * zoom}px`,
-                fontFamily: "sans-serif",
-                minWidth: "20px",
-                minHeight: "30px",
-                width: "auto",
-                padding: "4px",
-                color: strokeColor,
-                overflow: "hidden",
-                wordWrap: "normal",
-                overflowWrap: "normal",
-                transform: isLabel ? "translate(-50%, -50%)" : "none",
-              }}
-              value={textInput.text}
-              onChange={(e) => {
-                setTextInput({ ...textInput, text: e.target.value });
-                if (textInputRef.current) {
-                  textInputRef.current.style.width = "auto";
-                  textInputRef.current.style.height = "auto";
-                  textInputRef.current.style.width = `${textInputRef.current.scrollWidth}px`;
-                  textInputRef.current.style.height = `${textInputRef.current.scrollHeight}px`;
-                }
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setTextInput(null);
-                }
-                e.stopPropagation();
-              }}
-              onBlur={handleTextSubmit}
-            />
-          );
-        })()}
     </div>
   );
 }
+
+export const DrawingCanvas = memo(DrawingCanvasImpl);

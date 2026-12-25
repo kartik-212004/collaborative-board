@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import jwt, { JwtPayload } from "jsonwebtoken";
+import jwt from "jsonwebtoken";
 
-const SECRET_KEY = process.env.SECRET_KEY;
+const TOKEN_TTL = "7d";
 
 export interface AuthUser {
   id: string;
@@ -10,31 +10,31 @@ export interface AuthUser {
   name: string;
 }
 
+function secret(): string {
+  const key = process.env.SECRET_KEY;
+  if (!key) throw new Error("SECRET_KEY is not set");
+  return key;
+}
+
+export function signToken(user: AuthUser): string {
+  return jwt.sign({ id: user.id, email: user.email, name: user.name }, secret(), { expiresIn: TOKEN_TTL });
+}
+
 export function verifyAuth(request: NextRequest): AuthUser | NextResponse {
-  try {
-    const authHeader = request.headers.get("authorization");
-    const token = authHeader?.split(" ")[1];
-
-    if (!token) {
-      return NextResponse.json({ message: "No token found" }, { status: 401 });
-    }
-
-    const decoded = jwt.verify(token, SECRET_KEY!) as JwtPayload;
-
-    return {
-      id: decoded.id,
-      email: decoded.email,
-      name: decoded.name,
-    };
-  } catch (error: any) {
-    return NextResponse.json(
-      {
-        message: "Invalid or expired token",
-        error: error.message,
-      },
-      { status: 403 }
-    );
+  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) {
+    return NextResponse.json({ message: "Not signed in" }, { status: 401 });
   }
+
+  try {
+    const payload = jwt.verify(token, secret());
+    if (typeof payload === "object" && typeof payload.id === "string") {
+      return { id: payload.id, email: payload.email, name: payload.name };
+    }
+  } catch {
+    // Fall through: expired and malformed tokens both mean "sign in again".
+  }
+  return NextResponse.json({ message: "Session expired, please sign in again" }, { status: 401 });
 }
 
 export function isAuthError(result: AuthUser | NextResponse): result is NextResponse {

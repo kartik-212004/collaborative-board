@@ -34,6 +34,8 @@ module.exports = {
      */
     "prettier-plugin-tailwindcss",
   ],
+  tailwindStylesheet: "./apps/web/app/globals.css",
+
   overrides: [
     {
       files: ["**/*.md", "**/*.mdx"],

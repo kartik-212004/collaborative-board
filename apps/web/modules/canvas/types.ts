@@ -1,17 +1,9 @@
 export type Tool =
-  | "select"
-  | "hand"
-  | "rectangle"
-  | "diamond"
-  | "ellipse"
-  | "arrow"
-  | "line"
-  | "pencil"
-  | "text"
-  | "image"
-  | "eraser";
+  "select" | "hand" | "rectangle" | "diamond" | "ellipse" | "arrow" | "line" | "pencil" | "text" | "eraser";
 
 export type ShapeType = "rectangle" | "diamond" | "ellipse" | "arrow" | "line" | "pencil" | "text";
+
+export type StrokeStyle = "solid" | "dashed" | "dotted";
 
 export interface Point {
   x: number;
@@ -25,9 +17,9 @@ export interface BaseShape {
   y: number;
   strokeColor: string;
   strokeWidth: number;
+  strokeStyle?: StrokeStyle;
   fillColor?: string;
   opacity: number;
-  isSelected?: boolean;
   label?: string;
   labelFontSize?: number;
 }
@@ -45,6 +37,7 @@ export interface DiamondShape extends BaseShape {
   height: number;
 }
 
+/** `x`/`y` is the center. */
 export interface EllipseShape extends BaseShape {
   type: "ellipse";
   radiusX: number;
@@ -54,8 +47,6 @@ export interface EllipseShape extends BaseShape {
 export interface ArrowShape extends BaseShape {
   type: "arrow";
   points: Point[];
-  startArrowhead?: "arrow" | "bar" | "dot" | "triangle" | null;
-  endArrowhead?: "arrow" | "bar" | "dot" | "triangle" | null;
 }
 
 export interface LineShape extends BaseShape {
@@ -77,145 +68,95 @@ export interface TextShape extends BaseShape {
 }
 
 export type Shape =
-  | RectangleShape
-  | DiamondShape
-  | EllipseShape
-  | ArrowShape
-  | LineShape
-  | PencilShape
-  | TextShape;
+  RectangleShape | DiamondShape | EllipseShape | ArrowShape | LineShape | PencilShape | TextShape;
 
-export interface CanvasState {
-  shapes: Shape[];
-  selectedIds: string[];
+export type PointsShape = ArrowShape | LineShape | PencilShape;
+
+/** Upsert when `shape` is set, delete when it is `null`. */
+export interface ShapeOp {
+  id: string;
+  shape: Shape | null;
+}
+
+export interface Bounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface View {
   zoom: number;
   pan: Point;
-  tool: Tool;
+}
+
+/** Style applied to new shapes, and to the selection when changed. */
+export interface ShapeStyle {
   strokeColor: string;
-  strokeWidth: number;
   fillColor: string;
+  strokeWidth: number;
+  strokeStyle: StrokeStyle;
   opacity: number;
-}
-
-export interface DrawingState {
-  isDrawing: boolean;
-  startPoint: Point | null;
-  currentPoint: Point | null;
-  currentShape: Shape | null;
-}
-
-export interface HistoryState {
-  past: Shape[][];
-  present: Shape[];
-  future: Shape[][];
+  rounded: boolean;
+  fontSize: number;
 }
 
 export interface ConnectedUser {
   id: string;
   name: string;
-  photo?: string;
+  photo?: string | null;
   isDrawing: boolean;
 }
 
-export interface ChatMessagePayload {
+export interface ChatMessage {
   id: string;
   userId: string;
   userName: string;
-  userPhoto?: string;
+  userPhoto?: string | null;
   message: string;
   timestamp: number;
 }
 
-export interface DrawMessage {
-  name?: string;
-  type:
-    | "join"
-    | "draw"
-    | "update"
-    | "delete"
-    | "clear"
-    | "user_joined"
-    | "user_left"
-    | "users_list"
-    | "drawing_start"
-    | "drawing_end"
-    | "error"
-    | "init"
-    | "chat";
-  roomId: string;
-  payload: {
-    shape?: Shape;
-    shapes?: Shape[];
-    shapeId?: string;
-    timestamp?: number;
-    message?: string;
-    users?: ConnectedUser[];
-    user?: ConnectedUser;
-    userId?: string;
-    chatMessage?: ChatMessagePayload;
-  };
+export const MIN_ZOOM = 0.1;
+export const MAX_ZOOM = 5;
+
+/** Picked for a light board; the dark board inverts the canvas, so these stay legible there too. */
+export const STROKE_COLORS = ["#1E1E1E", "#E03131", "#2F9E44", "#1E88D6", "#F08C00", "#C2255C", "#868E96"];
+export const FILL_COLORS = ["transparent", "#FFC9C9", "#B2F2BB", "#A5D8FF", "#FFEC99", "#E9ECEF"];
+export const STROKE_WIDTHS = [
+  { value: 1, label: "Thin" },
+  { value: 2, label: "Bold" },
+  { value: 4, label: "Extra bold" },
+];
+export const FONT_SIZES = [
+  { value: 16, label: "S" },
+  { value: 20, label: "M" },
+  { value: 28, label: "L" },
+  { value: 40, label: "XL" },
+];
+export const FONT_FAMILY = "Bricolage Grotesque, sans-serif";
+
+export const DEFAULT_STYLE: ShapeStyle = {
+  strokeColor: STROKE_COLORS[0]!,
+  fillColor: "transparent",
+  strokeWidth: 2,
+  strokeStyle: "solid",
+  opacity: 1,
+  rounded: true,
+  fontSize: 20,
+};
+
+export const BOARD_BACKGROUND = "#FFFFFF";
+export const SELECTION_COLOR = "#1E88D6";
+
+const CURSOR_COLORS = ["#5CC8FF", "#FFD43B", "#51CF66", "#FF922B", "#F783AC", "#FF6B6B", "#63E6BE"];
+
+export function userColor(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  return CURSOR_COLORS[Math.abs(hash) % CURSOR_COLORS.length]!;
 }
 
-export const TOOL_SHORTCUTS: Record<string, Tool> = {
-  "1": "select",
-  "2": "hand",
-  "3": "rectangle",
-  "4": "diamond",
-  "5": "ellipse",
-  "6": "arrow",
-  "7": "line",
-  "8": "pencil",
-  "9": "text",
-  "0": "eraser",
-};
-
-export const DEFAULT_CANVAS_STATE: Omit<CanvasState, "shapes"> = {
-  selectedIds: [],
-  zoom: 1,
-  pan: { x: 0, y: 0 },
-  tool: "select",
-  strokeColor: "#ffffff",
-  strokeWidth: 2,
-  fillColor: "transparent",
-  opacity: 1,
-};
-
-export const STROKE_COLORS = [
-  "#ffffff",
-  "#868e96",
-  "#fa5252",
-  "#e64980",
-  "#be4bdb",
-  "#7950f2",
-  "#4c6ef5",
-  "#228be6",
-  "#15aabf",
-  "#12b886",
-  "#40c057",
-  "#82c91e",
-  "#fab005",
-  "#fd7e14",
-];
-
-export const FILL_COLORS = [
-  "transparent",
-  "#ffffff1a",
-  "#868e961a",
-  "#fa52521a",
-  "#e649801a",
-  "#be4bdb1a",
-  "#7950f21a",
-  "#4c6ef51a",
-  "#228be61a",
-  "#15aabf1a",
-  "#12b8861a",
-  "#40c0571a",
-  "#82c91e1a",
-  "#fab0051a",
-  "#fd7e141a",
-];
-
-export const STROKE_WIDTHS = [1, 2, 4, 6];
 export function generateShapeId(): string {
-  return `shape_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+  return crypto.randomUUID();
 }

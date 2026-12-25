@@ -1,11 +1,19 @@
 import { PrismaPg } from "@prisma/adapter-pg";
-import "dotenv/config";
+import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { PrismaClient } from "./generated/prisma/client.js";
+import { Prisma, PrismaClient } from "./generated/prisma/client.js";
 
-const connectionString = process.env.DATABASE_URL!;
+const here = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(here, "../../../.env"), quiet: true });
+dotenv.config({ quiet: true });
 
-const adapter = new PrismaPg({ connectionString });
-const prisma = new PrismaClient({ adapter });
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  throw new Error("DATABASE_URL is not set");
+}
 
-export { prisma };
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+
+export { prisma, Prisma };

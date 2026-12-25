@@ -1,120 +1,64 @@
 "use client";
 
+import { memo } from "react";
+
 import { Minus, Plus, Redo2, Undo2 } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Hint, IconButton } from "./primitives";
 
 interface ZoomControlsProps {
   zoom: number;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onResetZoom: () => void;
-  onUndo: () => void;
-  onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  onZoomBy: (factor: number) => void;
+  onReset: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
-export function ZoomControls({
+export const ZoomControls = memo(function ZoomControls({
   zoom,
-  onZoomIn,
-  onZoomOut,
-  onResetZoom,
-  onUndo,
-  onRedo,
   canUndo,
   canRedo,
+  onZoomBy,
+  onReset,
+  onUndo,
+  onRedo,
 }: ZoomControlsProps) {
-  const zoomPercentage = Math.round(zoom * 100);
-
   return (
-    <TooltipProvider>
-      <div className="flex items-center gap-2">
-        <div className="border-canvas-border bg-canvas-toolbar flex items-center gap-0.5 rounded-lg border p-1 shadow-lg backdrop-blur-sm">
-          <Tooltip>
-            <TooltipTrigger>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={onZoomOut}
-                className="text-canvas-foreground hover:bg-canvas-hover h-7 w-7">
-                <Minus className="h-4 w-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <span>Zoom out</span>
-              <kbd className="border-canvas-border bg-canvas-muted text-canvas-muted-foreground pointer-events-none ml-2 hidden h-5 select-none items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium sm:inline-flex">
-                Ctrl+-
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-
+    <div className="flex items-center gap-2">
+      <div className="island flex items-center p-0.5">
+        <Hint label="Zoom out" shortcut="Ctrl -" side="top">
+          <IconButton size="sm" aria-label="Zoom out" onClick={() => onZoomBy(1 / 1.2)}>
+            <Minus />
+          </IconButton>
+        </Hint>
+        <Hint label="Reset zoom" shortcut="Ctrl 0" side="top">
           <button
-            onClick={onResetZoom}
-            className="text-canvas-foreground hover:bg-canvas-hover min-w-[48px] rounded px-2 py-1 text-xs font-medium transition-colors">
-            {zoomPercentage}%
+            type="button"
+            onClick={onReset}
+            className="h-8 min-w-14 rounded-lg px-1 text-xs font-medium text-board-ink tabular-nums transition-colors hover:bg-board-hover">
+            {Math.round(zoom * 100)}%
           </button>
-
-          <Tooltip>
-            <TooltipTrigger>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={onZoomIn}
-                className="text-canvas-foreground hover:bg-canvas-hover h-7 w-7">
-                <Plus className="h-4 w-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <span>Zoom in</span>
-              <kbd className="border-canvas-border bg-canvas-muted text-canvas-muted-foreground pointer-events-none ml-2 hidden h-5 select-none items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium sm:inline-flex">
-                Ctrl++
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-        </div>
-
-        <div className="border-canvas-border bg-canvas-toolbar flex items-center gap-0.5 rounded-lg border p-1 shadow-lg backdrop-blur-sm">
-          <Tooltip>
-            <TooltipTrigger>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={onUndo}
-                disabled={!canUndo}
-                className="text-canvas-foreground hover:bg-canvas-hover h-7 w-7 disabled:opacity-40">
-                <Undo2 className="h-4 w-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <span>Undo</span>
-              <kbd className="border-canvas-border bg-canvas-muted text-canvas-muted-foreground pointer-events-none ml-2 hidden h-5 select-none items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium sm:inline-flex">
-                Ctrl+Z
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={onRedo}
-                disabled={!canRedo}
-                className="text-canvas-foreground hover:bg-canvas-hover h-7 w-7 disabled:opacity-40">
-                <Redo2 className="h-4 w-4" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              <span>Redo</span>
-              <kbd className="border-canvas-border bg-canvas-muted text-canvas-muted-foreground pointer-events-none ml-2 hidden h-5 select-none items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium sm:inline-flex">
-                Ctrl+Y
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-        </div>
+        </Hint>
+        <Hint label="Zoom in" shortcut="Ctrl +" side="top">
+          <IconButton size="sm" aria-label="Zoom in" onClick={() => onZoomBy(1.2)}>
+            <Plus />
+          </IconButton>
+        </Hint>
       </div>
-    </TooltipProvider>
+      <div className="island flex items-center p-0.5">
+        <Hint label="Undo" shortcut="Ctrl Z" side="top">
+          <IconButton size="sm" aria-label="Undo" disabled={!canUndo} onClick={onUndo}>
+            <Undo2 />
+          </IconButton>
+        </Hint>
+        <Hint label="Redo" shortcut="Ctrl Shift Z" side="top">
+          <IconButton size="sm" aria-label="Redo" disabled={!canRedo} onClick={onRedo}>
+            <Redo2 />
+          </IconButton>
+        </Hint>
+      </div>
+    </div>
   );
-}
+});

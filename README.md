@@ -16,7 +16,7 @@ This project uses **Turborepo** + **pnpm workspaces** for monorepo management.
 
 | App               | Description                                             | Port |
 | ----------------- | ------------------------------------------------------- | ---- |
-| `apps/web`        | Next.js 15 frontend + API routes (Auth, Rooms)          | 3000 |
+| `apps/web`        | Next.js 16 frontend + API routes (Auth, Rooms)          | 3000 |
 | `apps/ws-backend` | Standalone WebSocket server for real-time collaboration | 8080 |
 
 ### Shared Packages
@@ -24,47 +24,46 @@ This project uses **Turborepo** + **pnpm workspaces** for monorepo management.
 | Package                   | Description                           |
 | ------------------------- | ------------------------------------- |
 | `@repo/prisma`            | Prisma client, schema, and migrations |
-| `@repo/zod`               | Shared Zod validation schemas         |
 | `@repo/typescript-config` | Shared TypeScript configurations      |
 | `@repo/eslint-config`     | Shared ESLint configurations          |
-| `@repo/ui`                | Shared UI components                  |
 
 ## API Endpoints
 
-| Method | Route                   | Auth | Description                    |
-| ------ | ----------------------- | ---- | ------------------------------ |
-| POST   | `/api/signup`           | No   | Create a new user              |
-| POST   | `/api/signin`           | No   | Authenticate and get JWT token |
-| POST   | `/api/room`             | Yes  | Create or join a room by slug  |
-| GET    | `/api/room?slug=<code>` | Yes  | Get room details               |
-| GET    | `/api/health`           | No   | Health check                   |
-| GET    | `/api/ping`             | No   | Ping WebSocket server status   |
+| Method | Route         | Auth | Description                    |
+| ------ | ------------- | ---- | ------------------------------ |
+| POST   | `/api/signup` | No   | Create a new user              |
+| POST   | `/api/signin` | No   | Authenticate and get JWT token |
+| POST   | `/api/room`   | Yes  | Create a room, or check a code |
+| GET    | `/api/health` | No   | Health check                   |
+| GET    | `/api/ping`   | No   | Ping WebSocket server status   |
 
 ## Drawing Tools & Shortcuts
 
 | Key       | Tool              |
 | --------- | ----------------- |
+| `H`       | Hand (pan)        |
 | `V` / `1` | Select            |
-| `H` / `2` | Hand (pan)        |
-| `R` / `3` | Rectangle         |
-| `D` / `4` | Diamond           |
-| `O` / `5` | Ellipse           |
-| `A` / `6` | Arrow             |
-| `L` / `7` | Line              |
-| `P` / `8` | Pencil (freehand) |
-| `T` / `9` | Text              |
+| `R` / `2` | Rectangle         |
+| `D` / `3` | Diamond           |
+| `O` / `4` | Ellipse           |
+| `A` / `5` | Arrow             |
+| `L` / `6` | Line              |
+| `P` / `7` | Pencil (freehand) |
+| `T` / `8` | Text              |
 | `E` / `0` | Eraser            |
 
-**Actions:** `Ctrl+Z` Undo · `Ctrl+Shift+Z` Redo · `Ctrl+A` Select All ·
-`Delete` Remove · `Ctrl+/−` Zoom · `Ctrl+0` Reset Zoom · `Alt+Drag` Duplicate
+**Actions:** `Ctrl+Z` undo, `Ctrl+Shift+Z` redo, `Ctrl+A` select all, `Ctrl+D`
+duplicate, `Delete` remove, arrow keys nudge, `Ctrl +/-` zoom, `Ctrl+0` reset
+zoom, `Shift+1` fit everything, `Space`+drag pan, `Alt`+drag duplicate, `?` all
+shortcuts.
 
 ## Tech Stack
 
 | Layer            | Technology                                      |
 | ---------------- | ----------------------------------------------- |
 | Monorepo         | Turborepo + pnpm workspaces                     |
-| Frontend         | Next.js 15 (App Router), React 19, Tailwind CSS |
-| UI Components    | Radix UI, Lucide icons, shadcn/ui               |
+| Frontend         | Next.js 16 (App Router), React 19, Tailwind CSS |
+| UI Components    | Base UI, Lucide icons, shadcn/ui                |
 | Canvas           | Raw HTML5 Canvas 2D API                         |
 | WebSocket Server | Node.js `ws` library                            |
 | Database         | PostgreSQL 16                                   |
@@ -98,21 +97,18 @@ This project uses **Turborepo** + **pnpm workspaces** for monorepo management.
 
 3. **Set up environment variables:**
 
-   Create a `.env` file in the root:
-
-   ```env
-   DATABASE_URL="postgresql://user:password@localhost:5432/db"
-   SECRET_KEY="your-secret-key"
-   NODE_ENV=development
-   WEBSOCKET_PORT=8080
-   NEXT_PUBLIC_HTTP_BACKEND_URL=http://localhost:3001
-   NEXT_PUBLIC_WS_URL=ws://localhost:8080
+   ```bash
+   cp .env.example .env
+   ln -sfn ../../.env apps/web/.env.local
    ```
+
+   Then set `SECRET_KEY` to a long random string. If port 8080 is already in
+   use, change `WEBSOCKET_PORT` and `NEXT_PUBLIC_WS_URL` to a free port.
 
 4. **Start the database:**
 
    ```bash
-   docker compose up -d
+   docker compose up -d database
    ```
 
 5. **Run database migrations:**

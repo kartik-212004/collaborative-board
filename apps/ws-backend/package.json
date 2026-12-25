@@ -1,29 +1,28 @@
 {
   "name": "ws-backend",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "WebSocket server for real-time collaboration",
+  "main": "dist/index.js",
   "scripts": {
-    "prebuild": "pnpm --filter @repo/prisma... build && pnpm --filter @repo/zod... build",
+    "prebuild": "pnpm --filter @repo/prisma build",
     "build": "pnpm prebuild && tsc -b",
-    "start": "pnpm build && node dist/index.js",
-    "dev": "pnpm build && node dist/index.js"
+    "start": "pnpm build && node --env-file=../../.env dist/index.js",
+    "dev": "pnpm build && node --env-file=../../.env dist/index.js",
+    "check-types": "tsc --noEmit"
   },
   "dependencies": {
-    "@repo/typescript-config": "workspace:*",
     "@repo/prisma": "workspace:*",
-    "@types/express": "^5.0.3",
-    "@types/jsonwebtoken": "^9.0.10",
-    "dotenv": "^17.2.0",
-    "express": "^5.1.0",
-    "jsonwebtoken": "^9.0.2",
-    "ws": "^8.18.3"
+    "jsonwebtoken": "^9.0.3",
+    "ws": "^8.23.4"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "devDependencies": {
-    "@types/dotenv": "^8.2.3",
-    "@types/ws": "^8.18.1"
+    "@repo/typescript-config": "workspace:*",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^24.10.4",
+    "@types/ws": "^8.18.1",
+    "typescript": "^6.0.3"
   }
 }

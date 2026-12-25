@@ -1,269 +1,164 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
+
+import { ArrowRight, LoaderCircle, Plus } from "lucide-react";
 
 import api from "@/lib/apt";
-
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 
 import { useAuth } from "@/hooks/use-auth";
 
 import { Navbar } from "@/modules/home";
+import { PixelField } from "@/modules/home/pixel";
+
+const SKY_TONES = ["rgba(92,200,255,0.3)", "rgba(92,200,255,0.17)", "rgba(92,200,255,0.08)"];
+const CODE = /^[A-Z0-9]{5}$/;
+
+function readCode() {
+  if (typeof window === "undefined") return "";
+  const code = new URLSearchParams(window.location.search).get("code")?.toUpperCase() ?? "";
+  return CODE.test(code) ? code : "";
+}
 
 export default function RoomsPage() {
-  const { isAuthenticated, isLoading, token } = useAuth();
   const router = useRouter();
-  const [joinCode, setJoinCode] = useState("");
-  const [isCreating, setIsCreating] = useState(false);
-  const [isJoining, setIsJoining] = useState(false);
+  const { user, isAuthenticated, isLoading } = useAuth();
+  const [code, setCode] = useState(readCode);
+  const [pending, setPending] = useState<"create" | "join" | null>(null);
   const [error, setError] = useState("");
-  const wsRef = useRef<WebSocket | null>(null);
-
-  const generateRoomCode = () => {
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let result = "";
-    for (let i = 0; i < 5; i++) {
-      result += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return result;
-  };
-
-  const connectWebSocket = (roomCode: string, userName: string) => {
-    if (wsRef.current) {
-      wsRef.current.close();
-    }
-
-    const wsUrl = `${process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8080"}?token=${token}`;
-    wsRef.current = new WebSocket(wsUrl);
-
-    wsRef.current.onopen = () => {
-      console.log("WebSocket connected");
-      if (wsRef.current) {
-        wsRef.current.send(
-          JSON.stringify({
-            name: userName,
-            type: "join",
-            roomId: roomCode,
-            payload: {
-              Xin: 0,
-              Yin: 0,
-              shape: "rectangle",
-            },
-          })
-        );
-      }
-    };
-
-    wsRef.current.onmessage = (event) => {
-      try {
-        const message = JSON.parse(event.data);
-        console.log("Received message:", message);
-
-        switch (message.type) {
-          case "user_joined":
-            console.log(message.payload.message);
-            break;
-          case "draw":
-            console.log("Draw event:", message.payload);
-            break;
-          case "error":
-            setError(message.message);
-            break;
-          default:
-            console.log("Unknown message type:", message.type);
-        }
-      } catch (err) {
-        console.error("Error parsing WebSocket message:", err);
-      }
-    };
-
-    wsRef.current.onclose = () => {
-      console.log("WebSocket disconnected");
-    };
-  };
-
-  async function handleRoomCreate() {
-    setIsCreating(true);
-    setError("");
-
-    try {
-      const roomCode = generateRoomCode();
-
-      const response = await api.post("/room", { slug: roomCode, type: "create" });
-      console.log(response);
-
-      if (response.status === 201) {
-        setIsCreating(false);
-        setJoinCode(roomCode);
-
-        const userName = "User";
-        connectWebSocket(roomCode, userName);
-
-        router.push(`/rooms/${roomCode}`);
-      } else {
-        throw new Error("Unexpected response status");
-      }
-    } catch (err: any) {
-      console.error(err);
-      setError("Error while creating room");
-      setIsCreating(false);
-    }
-  }
-
-  async function handleRoomJoin() {
-    if (!joinCode.trim()) {
-      setError("Please enter a room code");
-      return;
-    }
-
-    setError("");
-    setIsJoining(true);
-
-    try {
-      const response = await api.post("/room", { slug: joinCode, type: "join" });
-      console.log(response);
-
-      const userName = "User";
-      connectWebSocket(joinCode.toUpperCase(), userName);
-
-      router.push(`/rooms/${joinCode.toUpperCase()}`);
-    } catch (error) {
-      console.error("Error joining room:", error);
-      setError("Room not found. Please check the code and try again.");
-    } finally {
-      setIsJoining(false);
-    }
-  }
-
-  const sendDrawMessage = (drawData: {
-    Xin: number;
-    Yin: number;
-    Xout?: number;
-    Yout?: number;
-    radius?: number;
-    shape: "rectangle" | "circle";
-  }) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          name: "User",
-          type: "draw",
-          roomId: joinCode,
-          payload: drawData,
-        })
-      );
-    }
-  };
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
-      router.push("/signin");
+      router.replace(`/signin?next=${encodeURIComponent(`/rooms${window.location.search}`)}`);
     }
   }, [isAuthenticated, isLoading, router]);
 
+  // The servers can be cold on free hosting; wake them while the person is still reading.
   useEffect(() => {
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-      }
-    };
+    fetch("/api/ping").catch(() => {});
   }, []);
 
-  if (isLoading) {
-    return (
-      <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gray-50 dark:bg-gray-950">
-        <div
-          className="absolute inset-0 z-0 opacity-[0.03] dark:opacity-[0.06]"
-          style={{
-            backgroundImage: `linear-gradient(#999 1px, transparent 1px), linear-gradient(90deg, #999 1px, transparent 1px)`,
-            backgroundSize: "40px 40px",
-          }}></div>
-        <div className="absolute inset-0 z-0 bg-gradient-to-b from-transparent via-gray-50/50 to-gray-50 dark:via-gray-950/50 dark:to-gray-950"></div>
-        <div className="relative z-10 text-gray-500 dark:text-gray-400">Loading...</div>
-      </div>
-    );
-  }
+  const create = async () => {
+    setPending("create");
+    setError("");
+    try {
+      const { data } = await api.post<{ room: { slug: string } }>("/room", { type: "create" });
+      router.push(`/rooms/${data.room.slug}`);
+    } catch {
+      setError("Couldn't start a room. Try again in a moment.");
+      setPending(null);
+    }
+  };
 
-  if (!isAuthenticated) {
-    return null;
-  }
+  const join = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!CODE.test(code)) {
+      setError("Room codes are 5 letters or numbers.");
+      return;
+    }
+    setPending("join");
+    setError("");
+    try {
+      await api.post("/room", { type: "join", slug: code });
+      router.push(`/rooms/${code}`);
+    } catch (err) {
+      const status = (err as { response?: { status?: number } }).response?.status;
+      setError(
+        status === 404
+          ? `No room uses the code ${code}. Check it with whoever sent it.`
+          : "Couldn't reach the server. Try again."
+      );
+      setPending(null);
+    }
+  };
+
+  if (isLoading || !isAuthenticated) return <main className="min-h-screen bg-cloud" />;
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-gray-50 dark:bg-gray-950">
-      <div
-        className="absolute inset-0 z-0 opacity-[0.03] dark:opacity-[0.06]"
-        style={{
-          backgroundImage: `linear-gradient(#999 1px, transparent 1px), linear-gradient(90deg, #999 1px, transparent 1px)`,
-          backgroundSize: "40px 40px",
-        }}></div>
-      <div className="absolute inset-0 z-0 bg-gradient-to-b from-transparent via-gray-50/50 to-gray-50 dark:via-gray-950/50 dark:to-gray-950"></div>
+    <main className="relative min-h-screen overflow-hidden bg-cloud text-night">
+      <div className="absolute inset-x-0 top-0 h-[560px]" aria-hidden="true">
+        <PixelField tones={SKY_TONES} cell={14} />
+        <div className="absolute inset-0 bg-gradient-to-b from-transparent from-40% to-cloud" />
+      </div>
 
-      <div className="relative z-10">
+      <div className="relative">
         <Navbar />
-        <div className="container mx-auto max-w-md pb-10 pt-24">
-          <div className="mb-8 text-center">
-            <h1 className="mb-2 text-3xl font-bold text-gray-900 dark:text-gray-100">Room</h1>
-            <p className="text-gray-500 dark:text-gray-400">Create a new room or join an existing one</p>
+        <div className="mx-auto grid max-w-6xl grid-cols-12 items-center gap-x-6 gap-y-10 px-5 pt-16 pb-20 sm:px-8 lg:min-h-[calc(100vh-4rem)] lg:pt-0">
+          <div className="col-span-12 lg:col-span-6">
+            <h1 className="font-display text-[clamp(2.75rem,6.5vw,5.5rem)] leading-[0.95] font-extrabold tracking-[-0.035em]">
+              {user?.name ? `Hey ${user.name.split(" ")[0]}, pick a board.` : "Pick a board."}
+            </h1>
+            <p className="mt-5 max-w-md text-lg leading-relaxed text-muted-ink">
+              Start a fresh room and share its code, or type the code someone sent you.
+            </p>
           </div>
 
-          {error && (
-            <div className="mb-6 rounded-md border border-red-200 bg-red-50 p-3 text-center text-sm text-red-600 dark:border-red-800 dark:bg-red-950 dark:text-red-400">
-              {error}
-            </div>
-          )}
-
-          <Card className="border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-            <CardContent className="space-y-6 p-6">
-              <div className="space-y-2">
-                <Label htmlFor="roomCode" className="pb-2 text-sm text-gray-700 dark:text-gray-300">
-                  Room Code
-                </Label>
-                <Input
-                  id="roomCode"
-                  type="text"
-                  placeholder="Enter code (e.g., AHG67)"
-                  value={joinCode}
+          <div className="col-span-12 space-y-4 sm:col-span-10 sm:col-start-2 lg:col-span-5 lg:col-start-8">
+            <form
+              onSubmit={join}
+              className="rounded-2xl border border-line bg-white/80 p-6 shadow-[0_24px_60px_-32px_rgba(30,136,214,0.55)] backdrop-blur sm:p-7">
+              <label htmlFor="room-code" className="font-display text-lg font-semibold">
+                Join with a code
+              </label>
+              <div className="mt-3 flex items-center rounded-xl border border-line bg-white p-1.5 transition-[border-color,box-shadow] focus-within:border-sky-deep focus-within:ring-4 focus-within:ring-sky/25">
+                <input
+                  id="room-code"
+                  value={code}
                   onChange={(e) => {
-                    setJoinCode(e.target.value.toUpperCase());
+                    setCode(e.target.value.replace(/[^a-z0-9]/gi, "").toUpperCase());
                     if (error) setError("");
                   }}
                   maxLength={5}
-                  unstyled
-                  className="w-full"
-                  inputClassName="h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-center font-mono text-lg tracking-wider text-gray-900 shadow-sm placeholder:text-gray-400 focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 dark:placeholder:text-gray-500 dark:focus:border-gray-600 dark:focus:ring-gray-700"
+                  placeholder="K7Q2M"
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                  className="min-w-0 flex-1 bg-transparent px-3 font-pixel text-xl tracking-[0.3em] text-night placeholder:text-[#B4CCDD] focus:outline-none"
                 />
+                <button
+                  type="submit"
+                  disabled={pending !== null || code.length !== 5}
+                  className="flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-night px-4 text-sm font-semibold text-white transition-colors hover:bg-sky-deep disabled:opacity-40">
+                  {pending === "join" ? (
+                    <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <ArrowRight className="size-4" aria-hidden="true" />
+                  )}
+                  Join
+                </button>
               </div>
+              {error && (
+                <p role="alert" className="mt-3 text-sm text-[#C2352B]">
+                  {error}
+                </p>
+              )}
+            </form>
 
-              <div className="space-y-3">
-                <Button
-                  onClick={handleRoomCreate}
-                  disabled={isCreating}
-                  variant="outline"
-                  className="w-full border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">
-                  {isCreating ? "Creating Room" : "Create Room"}
-                </Button>
-
-                <Button
-                  onClick={handleRoomJoin}
-                  disabled={isJoining || !joinCode.trim()}
-                  className="w-full bg-gray-900 text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-gray-200">
-                  {isJoining ? "Joining..." : "Join Room"}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className="mt-8 text-center">
-            <p className="text-sm text-gray-400 dark:text-gray-500">
-              server might take 10-15 seconds to spin up
-            </p>
+            <button
+              type="button"
+              onClick={create}
+              disabled={pending !== null}
+              className="group flex w-full items-center gap-4 rounded-2xl border border-dashed border-line bg-white/50 p-5 text-left transition-colors hover:border-sky-deep disabled:opacity-60 sm:p-6">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky text-night transition-transform group-hover:scale-105">
+                {pending === "create" ? (
+                  <LoaderCircle className="size-5 animate-spin" />
+                ) : (
+                  <Plus className="size-5" />
+                )}
+              </span>
+              <span>
+                <span className="block font-display text-lg font-semibold">
+                  {pending === "create" ? "Starting a room" : "Start a new room"}
+                </span>
+                <span className="block text-sm text-muted-ink">
+                  You get a code to share as soon as it opens.
+                </span>
+              </span>
+            </button>
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

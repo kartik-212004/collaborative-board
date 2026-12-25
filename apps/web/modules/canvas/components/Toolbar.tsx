@@ -1,71 +1,65 @@
 "use client";
 
+import { memo } from "react";
+
 import {
-  ArrowUpRight,
+  ArrowRight,
   Circle,
   Diamond,
   Eraser,
   Hand,
+  type LucideIcon,
   Minus,
   MousePointer2,
   Pencil,
   Square,
+  Type,
 } from "lucide-react";
 
-import { Toggle } from "@/components/ui/toggle";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import type { Tool } from "../types";
+import { Hint, IconButton } from "./primitives";
 
-import { type Tool } from "../types";
-
-interface ToolbarProps {
-  currentTool: Tool;
-  onToolChange: (tool: Tool) => void;
-}
-
-const tools: { id: Tool; icon: React.ReactNode; label: string; shortcut: string }[] = [
-  { id: "hand", icon: <Hand className="h-5 w-5" />, label: "Hand", shortcut: "H" },
-  { id: "select", icon: <MousePointer2 className="h-5 w-5" />, label: "Selection", shortcut: "V" },
-  { id: "rectangle", icon: <Square className="h-5 w-5" />, label: "Rectangle", shortcut: "R" },
-  { id: "diamond", icon: <Diamond className="h-5 w-5" />, label: "Diamond", shortcut: "D" },
-  { id: "ellipse", icon: <Circle className="h-5 w-5" />, label: "Ellipse", shortcut: "O" },
-  { id: "arrow", icon: <ArrowUpRight className="h-5 w-5" />, label: "Arrow", shortcut: "A" },
-  { id: "line", icon: <Minus className="h-5 w-5" />, label: "Line", shortcut: "L" },
-  { id: "pencil", icon: <Pencil className="h-5 w-5" />, label: "Draw", shortcut: "P" },
-  { id: "eraser", icon: <Eraser className="h-5 w-5" />, label: "Eraser", shortcut: "E" },
+const TOOLS: { id: Tool; icon: LucideIcon; label: string; key: string; badge?: string }[] = [
+  { id: "hand", icon: Hand, label: "Hand", key: "H" },
+  { id: "select", icon: MousePointer2, label: "Select", key: "V", badge: "1" },
+  { id: "rectangle", icon: Square, label: "Rectangle", key: "R", badge: "2" },
+  { id: "diamond", icon: Diamond, label: "Diamond", key: "D", badge: "3" },
+  { id: "ellipse", icon: Circle, label: "Ellipse", key: "O", badge: "4" },
+  { id: "arrow", icon: ArrowRight, label: "Arrow", key: "A", badge: "5" },
+  { id: "line", icon: Minus, label: "Line", key: "L", badge: "6" },
+  { id: "pencil", icon: Pencil, label: "Draw", key: "P", badge: "7" },
+  { id: "text", icon: Type, label: "Text", key: "T", badge: "8" },
+  { id: "eraser", icon: Eraser, label: "Eraser", key: "E", badge: "0" },
 ];
 
-export function Toolbar({ currentTool, onToolChange }: ToolbarProps) {
+export const Toolbar = memo(function Toolbar({
+  tool,
+  onChange,
+}: {
+  tool: Tool;
+  onChange: (tool: Tool) => void;
+}) {
   return (
-    <TooltipProvider>
-      <div className="border-canvas-border bg-canvas-toolbar flex items-center gap-1 rounded-xl border p-1.5 shadow-lg backdrop-blur-sm">
-        {tools.map((tool, index) => {
-          const isSelected = currentTool === tool.id && tool.label !== "Lock";
-          return (
-            <Tooltip key={`${tool.id}-${index}`}>
-              <TooltipTrigger>
-                <Toggle
-                  pressed={isSelected}
-                  onPressedChange={() => onToolChange(tool.id)}
-                  className={`relative h-10 w-10 rounded-lg border-0 text-white hover:text-white ${
-                    isSelected ? "bg-white text-black ring-2 ring-white/50" : "hover:bg-white/10"
-                  }`}
-                  aria-label={tool.label}>
-                  {tool.icon}
-                  <span className={`absolute bottom-0.5 right-0.5 text-[9px] font-medium leading-none`}>
-                    {tool.shortcut}
-                  </span>
-                </Toggle>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="flex items-center gap-2 px-2">
-                <span>{tool.label}</span>
-                <kbd className="text-canvas-muted-foreground pointer-events-none hidden px-1.5 font-mono text-[10px] font-medium sm:inline-flex">
-                  {tool.shortcut}
-                </kbd>
-              </TooltipContent>
-            </Tooltip>
-          );
-        })}
-      </div>
-    </TooltipProvider>
+    <div
+      role="toolbar"
+      aria-label="Drawing tools"
+      className="island flex max-w-[calc(100vw-7rem)] [scrollbar-width:none] items-center gap-0.5 overflow-x-auto p-1">
+      {TOOLS.map(({ id, icon: Icon, label, key, badge }, i) => (
+        <div key={id} className="flex items-center">
+          {i === 2 && <div className="mx-1 h-5 w-px bg-board-line" aria-hidden="true" />}
+          <Hint label={label} shortcut={badge ? `${key} or ${badge}` : key}>
+            <IconButton active={tool === id} aria-label={label} onClick={() => onChange(id)}>
+              <Icon strokeWidth={tool === id ? 2.25 : 1.75} />
+              {badge && (
+                <span
+                  className={`absolute right-1 bottom-0.5 text-[9px] leading-none ${tool === id ? "text-night/70" : "text-board-mute"}`}>
+                  {badge}
+                </span>
+              )}
+            </IconButton>
+          </Hint>
+        </div>
+      ))}
+    </div>
   );
-}
+});

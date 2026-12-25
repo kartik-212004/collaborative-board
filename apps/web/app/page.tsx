@@ -1,15 +1,25 @@
-"use client";
-
-import React from "react";
-
-import { Navbar, Hero, Features } from "@/modules/home";
+import {
+  FaqSection,
+  Footer,
+  Hero,
+  HowItWorks,
+  Navbar,
+  SmoothScroll,
+  TogetherBand,
+  ToolsSection,
+} from "@/modules/home";
 
 export default function Page() {
   return (
-    <main className="min-h-screen bg-white font-sans text-gray-900 dark:bg-gray-950 dark:text-gray-100">
+    <main className="min-h-screen bg-cloud text-night">
+      <SmoothScroll />
       <Navbar />
       <Hero />
-      <Features />
+      <TogetherBand />
+      <HowItWorks />
+      <ToolsSection />
+      <FaqSection />
+      <Footer />
     </main>
   );
 }

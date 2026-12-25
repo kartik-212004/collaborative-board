@@ -1,66 +1,39 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { prisma } from "@repo/prisma/client";
+import { Prisma, prisma } from "@repo/prisma/client";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+
+import { signToken } from "@/lib/auth-middleware";
+
+const SignUpBody = z.object({
+  name: z.string().trim().min(1, "Enter your name").max(80),
+  email: z.email("Enter a valid email").trim().toLowerCase(),
+  password: z.string().min(6, "Use at least 6 characters for your password").max(128),
+});
 
 export async function POST(request: NextRequest) {
+  const parsed = SignUpBody.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    const message = parsed.error.issues[0]?.message ?? "Invalid input";
+    return NextResponse.json({ success: false, message }, { status: 400 });
+  }
+  const { name, email, password } = parsed.data;
+
   try {
-    const { email, password, name, photo } = await request.json();
-
-    if (!email || !password) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Email and password are required",
-        },
-        { status: 400 }
-      );
-    }
-
-    const existingUser = await prisma.user.findUnique({
-      where: {
-        email: email,
-      },
+    const user = await prisma.user.create({
+      data: { name, email, password: await bcrypt.hash(password, 10) },
+      select: { id: true, name: true, email: true, photo: true },
     });
-
-    if (existingUser) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "User with this email already exists",
-        },
-        { status: 400 }
-      );
-    }
-
-    const newUser = await prisma.user.create({
-      data: {
-        email: email,
-        password: password,
-        name: name,
-        photo:
-          photo ||
-          "https://media.istockphoto.com/id/1495088043/vector/user-profile-icon-avatar-or-person-icon-profile-picture-portrait-symbol-default-portrait.jpg?s=612x612&w=0&k=20&c=dhV2p1JwmloBTOaGAtaA3AW1KSnjsdMt7-U_3EZElZ0=",
-      },
-    });
-
-    return NextResponse.json(
-      {
-        success: true,
-        message: "User created successfully",
-        data: {
-          email: newUser.email,
-        },
-      },
-      { status: 201 }
-    );
+    return NextResponse.json({ success: true, data: { ...user, token: signToken(user) } }, { status: 201 });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return NextResponse.json(
+        { success: false, message: "An account with this email already exists" },
+        { status: 409 }
+      );
+    }
     console.error("Signup error:", error);
-    return NextResponse.json(
-      {
-        success: false,
-        message: "Internal server error",
-      },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: false, message: "Internal server error" }, { status: 500 });
   }
 }

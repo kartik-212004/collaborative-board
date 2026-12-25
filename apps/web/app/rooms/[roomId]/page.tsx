@@ -1,636 +1,465 @@
 "use client";
 
-import React, { useEffect, useRef, use, useState, useCallback } from "react";
-
-import { PanelLeftClose, PanelLeft, PanelRightClose, PanelRight, Users, MessageCircle } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/hooks/use-auth";
 
 import {
-  Toolbar,
-  ZoomControls,
-  CanvasHeader,
-  CanvasHint,
-  CanvasFooter,
+  BoardMenu,
+  BoardMessage,
+  ChatPanel,
   DrawingCanvas,
-  ChatSidebar,
-  useCanvasState,
-  useKeyboardShortcuts,
-  STROKE_COLORS,
-  type Shape,
-  type DrawMessage,
-  type ConnectedUser,
+  HintProvider,
+  PropertiesPanel,
+  ReconnectingBanner,
+  RoomBar,
+  ShortcutsDialog,
+  ToolHint,
+  Toolbar,
+  WelcomeHint,
+  ZoomControls,
+} from "@/modules/canvas/components";
+import { moveShape, unionBounds } from "@/modules/canvas/geometry";
+import { useBoard, useKeyboardShortcuts, useRoomSocket } from "@/modules/canvas/hooks";
+import { LiveLayer } from "@/modules/canvas/live";
+import { exportPng } from "@/modules/canvas/render";
+import {
   type ChatMessage,
-} from "@/modules/canvas";
+  type ConnectedUser,
+  DEFAULT_STYLE,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  type Point,
+  type Shape,
+  type ShapeOp,
+  type ShapeStyle,
+  type Tool,
+  type View,
+  generateShapeId,
+  userColor,
+} from "@/modules/canvas/types";
 
-export default function DrawingRoom({ params }: { params: Promise<{ roomId: string }> }) {
-  const { roomId } = use(params);
-  const { user, isLoading: isAuthLoading } = useAuth();
-  const socketRef = useRef<WebSocket | null>(null);
-  const showChatRef = useRef(false);
-  const [isConnected, setIsConnected] = useState(false);
-  const [connectedUsers, setConnectedUsers] = useState<ConnectedUser[]>([]);
-  const [currentUser, setCurrentUser] = useState<ConnectedUser | null>(null);
-  const [strokeSize, setStrokeSize] = useState(2);
-  const [textSize, setTextSize] = useState<"xs" | "md" | "lg" | "xxl">("md");
-  const [showControls, setShowControls] = useState(true);
-  const [showPresence, setShowPresence] = useState(true);
-  const [showChat, setShowChat] = useState(false);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [unreadChatCount, setUnreadChatCount] = useState(0);
+const DRAWING_TOOLS = new Set<Tool>(["rectangle", "diamond", "ellipse", "arrow", "line", "pencil", "text"]);
+const LIVE_INTERVAL = 40;
+const DOT_GAP = 24;
+const THEME_KEY = "board-theme";
+/** Same trick Excalidraw uses: one palette, inverted for the dark board. */
+const DARK_CANVAS = { filter: "invert(93%) hue-rotate(180deg)" };
 
-  const {
-    canvasState,
-    drawingState,
-    setTool,
-    setZoom,
-    zoomIn,
-    zoomOut,
-    resetZoom,
-    setPan,
-    setStrokeColor,
-    setStrokeWidth,
-    undo,
-    redo,
-    canUndo,
-    canRedo,
-    addShape,
-    updateShape,
-    deleteShape,
-    updateSelectedShapes,
-    clearCanvas,
-    setShapes,
-    setSelection,
-    setLiveShapes,
-    selectShape,
-    deselectAll,
-    selectAll,
-    startDrawing,
-    updateDrawing,
-    finishDrawing,
-  } = useCanvasState();
+/** Leading + trailing throttle; `flush` sends immediately and drops anything pending. */
+function throttle<T>(send: (value: T) => void, ms: number) {
+  let last = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: T | undefined;
+  const flush = (value: T) => {
+    clearTimeout(timer);
+    timer = undefined;
+    last = Date.now();
+    send(value);
+  };
+  return {
+    flush,
+    call(value: T) {
+      const wait = ms - (Date.now() - last);
+      if (wait <= 0) return flush(value);
+      pending = value;
+      timer ??= setTimeout(() => flush(pending as T), wait);
+    },
+  };
+}
 
-  const handleDeleteSelectedShapesForShortcut = useCallback(() => {
-    const selectedIds = canvasState.selectedIds;
-    selectedIds.forEach((shapeId) => {
-      deleteShape(shapeId);
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        const message: DrawMessage = {
-          name: user?.name || "Anonymous",
-          type: "delete",
-          roomId: roomId,
-          payload: {
-            shapeId,
-            timestamp: Date.now(),
-          },
-        };
-        socketRef.current.send(JSON.stringify(message));
+function withStyle(shape: Shape, patch: Partial<ShapeStyle>): Shape {
+  const next: Shape = { ...shape };
+  if (patch.strokeColor !== undefined) next.strokeColor = patch.strokeColor;
+  if (patch.strokeWidth !== undefined) next.strokeWidth = patch.strokeWidth;
+  if (patch.strokeStyle !== undefined) next.strokeStyle = patch.strokeStyle;
+  if (patch.opacity !== undefined) next.opacity = patch.opacity;
+  if (
+    patch.fillColor !== undefined &&
+    (next.type === "rectangle" || next.type === "diamond" || next.type === "ellipse")
+  ) {
+    next.fillColor = patch.fillColor;
+  }
+  if (patch.rounded !== undefined && next.type === "rectangle") next.borderRadius = patch.rounded ? 12 : 0;
+  if (patch.fontSize !== undefined) {
+    if (next.type === "text") next.fontSize = patch.fontSize;
+    else if (next.label) next.labelFontSize = patch.fontSize;
+  }
+  return next;
+}
+
+export default function RoomPage() {
+  const params = useParams<{ roomId: string }>();
+  const roomId = params.roomId.toUpperCase();
+  const router = useRouter();
+  const { token, isLoading } = useAuth();
+
+  useEffect(() => {
+    if (!isLoading && !token) router.replace(`/signin?next=${encodeURIComponent(`/rooms/${roomId}`)}`);
+  }, [isLoading, token, roomId, router]);
+
+  if (isLoading || !token) return <main className="fixed inset-0 bg-board" />;
+  return <Board key={roomId} roomId={roomId} token={token} />;
+}
+
+function Board({ roomId, token }: { roomId: string; token: string }) {
+  const router = useRouter();
+  const [live] = useState(() => new LiveLayer());
+  const sendOpsRef = useRef<(ops: ShapeOp[]) => void>(() => {});
+  const board = useBoard((ops) => sendOpsRef.current(ops));
+  const { shapes, shapesRef, selectedIds, setSelectedIds, commit, applyRemote, reset, undo, redo } = board;
+
+  const [tool, setTool] = useState<Tool>("select");
+  const [style, setStyle] = useState<ShapeStyle>(DEFAULT_STYLE);
+  const [view, setView] = useState<View>({ zoom: 1, pan: { x: 0, y: 0 } });
+  const [users, setUsers] = useState<ConnectedUser[]>([]);
+  const [selfId, setSelfId] = useState<string | null>(null);
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [dark, setDark] = useState(() => localStorage.getItem(THEME_KEY) === "dark");
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("board-dark", dark);
+    localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
+    return () => root.classList.remove("board-dark");
+  }, [dark]);
+
+  const usersRef = useRef(users);
+  const chatOpenRef = useRef(chatOpen);
+  const selfRef = useRef(selfId);
+  useEffect(() => {
+    usersRef.current = users;
+    chatOpenRef.current = chatOpen;
+    selfRef.current = selfId;
+  });
+
+  const { status, sendOps, sendVolatile } = useRoomSocket(roomId, token, {
+    onInit(message, pending) {
+      reset(message.shapes);
+      if (pending.length) applyRemote(pending);
+      live.clear();
+      setUsers(message.users);
+      setSelfId(message.self.id);
+      setChat(message.chat);
+    },
+    onMessage(message) {
+      switch (message.type) {
+        case "ops":
+          applyRemote(message.ops);
+          live.setPreview(message.from, []);
+          break;
+        case "preview":
+          live.setPreview(message.from, message.shapes);
+          break;
+        case "cursor": {
+          const user = usersRef.current.find((u) => u.id === message.from);
+          live.setCursor(
+            message.from,
+            message.x === null || message.y === null || !user
+              ? null
+              : { x: message.x, y: message.y, name: user.name, color: userColor(user.id) }
+          );
+          break;
+        }
+        case "presence":
+          setUsers(message.users);
+          live.retain(new Set(message.users.map((u) => u.id)));
+          break;
+        case "chat":
+          setChat((prev) => [...prev, message.chatMessage].slice(-100));
+          if (!chatOpenRef.current && message.chatMessage.userId !== selfRef.current) setUnread((n) => n + 1);
+          break;
+        case "error":
+          console.warn(`[board] ${message.code}: ${message.message}`);
+          break;
       }
+    },
+  });
+
+  useEffect(() => {
+    sendOpsRef.current = sendOps;
+  }, [sendOps]);
+
+  useEffect(() => {
+    if (status === "signed_out") router.replace(`/signin?next=${encodeURIComponent(`/rooms/${roomId}`)}`);
+  }, [status, roomId, router]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2400);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const previewThrottle = useMemo(
+    () => throttle<Shape[]>((shapes) => sendVolatile({ type: "preview", shapes }), LIVE_INTERVAL),
+    [sendVolatile]
+  );
+  const cursorThrottle = useMemo(
+    () =>
+      throttle<Point | null>(
+        (p) => sendVolatile(p ? { type: "cursor", x: p.x, y: p.y } : { type: "cursor", x: null, y: null }),
+        LIVE_INTERVAL
+      ),
+    [sendVolatile]
+  );
+  const onPreview = useCallback(
+    (s: Shape[]) => (s.length ? previewThrottle.call(s) : previewThrottle.flush(s)),
+    [previewThrottle]
+  );
+  const onCursor = useCallback(
+    (p: Point | null) => (p ? cursorThrottle.call(p) : cursorThrottle.flush(null)),
+    [cursorThrottle]
+  );
+
+  const selection = useMemo(() => {
+    const ids = new Set(selectedIds);
+    return shapes.filter((s) => ids.has(s.id));
+  }, [shapes, selectedIds]);
+
+  const changeStyle = useCallback(
+    (patch: Partial<ShapeStyle>) => {
+      setStyle((s) => ({ ...s, ...patch }));
+      if (selection.length) commit(selection.map((s) => ({ id: s.id, shape: withStyle(s, patch) })));
+    },
+    [selection, commit]
+  );
+
+  const deleteSelection = useCallback(
+    () => commit(selection.map((s) => ({ id: s.id, shape: null }))),
+    [selection, commit]
+  );
+
+  const duplicateSelection = useCallback(() => {
+    if (!selection.length) return;
+    const copies = selection.map((s) => ({ ...moveShape(s, 16, 16), id: generateShapeId() }));
+    commit(copies.map((s) => ({ id: s.id, shape: s })));
+    setSelectedIds(copies.map((s) => s.id));
+  }, [selection, commit, setSelectedIds]);
+
+  /** New shapes go on top, so reordering is a delete + re-add of whichever side should move up. */
+  const reorder = useCallback(
+    (to: "front" | "back") => {
+      const ids = new Set(selectedIds);
+      const lift = shapesRef.current.filter((s) => (to === "front" ? ids.has(s.id) : !ids.has(s.id)));
+      commit(
+        lift.flatMap((s) => [
+          { id: s.id, shape: null },
+          { id: s.id, shape: s },
+        ])
+      );
+    },
+    [selectedIds, shapesRef, commit]
+  );
+
+  const zoomTo = useCallback((target: (zoom: number) => number) => {
+    setView((v) => {
+      const center = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+      const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, target(v.zoom)));
+      const k = zoom / v.zoom;
+      return {
+        zoom,
+        pan: { x: center.x - (center.x - v.pan.x) * k, y: center.y - (center.y - v.pan.y) * k },
+      };
     });
-  }, [canvasState.selectedIds, deleteShape, roomId, user?.name]);
+  }, []);
+  const zoomBy = useCallback((factor: number) => zoomTo((z) => z * factor), [zoomTo]);
+  const resetZoom = useCallback(() => zoomTo(() => 1), [zoomTo]);
+  const zoomToFit = useCallback(() => {
+    const b = unionBounds(shapesRef.current);
+    if (!b) return setView({ zoom: 1, pan: { x: 0, y: 0 } });
+    const pad = 96;
+    const zoom = Math.min(
+      2,
+      Math.max(
+        MIN_ZOOM,
+        Math.min((window.innerWidth - pad * 2) / b.width, (window.innerHeight - pad * 2) / b.height)
+      )
+    );
+    setView({
+      zoom,
+      pan: {
+        x: window.innerWidth / 2 - (b.x + b.width / 2) * zoom,
+        y: window.innerHeight / 2 - (b.y + b.height / 2) * zoom,
+      },
+    });
+  }, [shapesRef]);
+
+  const copyLink = useCallback(async () => {
+    await navigator.clipboard.writeText(`${window.location.origin}/rooms/${roomId}`);
+    setNotice("Invite link copied");
+  }, [roomId]);
+
+  const exportImage = useCallback(() => {
+    const url = exportPng(shapesRef.current);
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `board-${roomId}.png`;
+    a.click();
+  }, [shapesRef, roomId]);
+
+  const clearBoard = useCallback(() => {
+    commit(shapesRef.current.map((s) => ({ id: s.id, shape: null })));
+    setNotice("Board cleared. Press Ctrl Z to bring it back.");
+  }, [shapesRef, commit]);
 
   useKeyboardShortcuts({
-    currentTool: canvasState.tool,
     setTool,
     undo,
     redo,
-    deleteSelectedShapes: handleDeleteSelectedShapesForShortcut,
-    selectAll,
-    deselectAll,
-    zoomIn,
-    zoomOut,
+    deleteSelection,
+    duplicateSelection,
+    selectAll: () => {
+      setTool("select");
+      setSelectedIds(shapesRef.current.map((s) => s.id));
+    },
+    escape: () => (selectedIds.length ? setSelectedIds([]) : setTool("select")),
+    nudge: (dx, dy) =>
+      selection.length && commit(selection.map((s) => ({ id: s.id, shape: moveShape(s, dx, dy) }))),
+    zoomBy,
     resetZoom,
+    zoomToFit,
+    toggleHelp: () => setHelpOpen((open) => !open),
   });
-  useEffect(() => {
-    setStrokeWidth(strokeSize);
-  }, [strokeSize, setStrokeWidth]);
-  useEffect(() => {
-    if (isAuthLoading) {
-      return;
-    }
 
-    const token = localStorage.getItem("authToken");
-    if (!token) {
-      console.error("No auth token found");
-      return;
-    }
-
-    const wsUrl = `${process.env.NEXT_PUBLIC_WS_URL}?token=${token}`;
-    socketRef.current = new WebSocket(wsUrl);
-
-    socketRef.current.onopen = () => {
-      setIsConnected(true);
-
-      if (socketRef.current) {
-        const joinMessage = {
-          name: user?.name || "Anonymous",
-          photo: user?.photo,
-          type: "join",
-          roomId: roomId,
-          payload: {},
-        };
-        socketRef.current.send(JSON.stringify(joinMessage));
-      }
-    };
-
-    socketRef.current.onerror = (err) => {
-      console.error("WebSocket Error - Could not connect to:", process.env.NEXT_PUBLIC_WS_URL);
-      console.error("Make sure ws-backend is running: pnpm --filter ws-backend dev");
-      setIsConnected(false);
-    };
-
-    socketRef.current.onclose = () => {
-      setIsConnected(false);
-    };
-
-    socketRef.current.onmessage = (event) => {
-      try {
-        const message: DrawMessage = JSON.parse(event.data);
-
-        switch (message.type) {
-          case "init":
-            if (message.payload.shapes) {
-              setShapes(message.payload.shapes);
-            }
-            if (message.payload.users) {
-              setConnectedUsers(message.payload.users);
-            }
-            if (message.payload.user) {
-              setCurrentUser(message.payload.user);
-            }
-            break;
-          case "draw":
-            if (message.payload.shape) {
-              addShape(message.payload.shape);
-            }
-            break;
-          case "update":
-            if (message.payload.shape) {
-              updateShape(message.payload.shape.id, message.payload.shape);
-            }
-            break;
-          case "delete":
-            if (message.payload.shapeId) {
-              deleteShape(message.payload.shapeId);
-            }
-            break;
-          case "clear":
-            clearCanvas();
-            break;
-          case "user_joined":
-            if (message.payload.users) {
-              setConnectedUsers(message.payload.users);
-            }
-            break;
-          case "user_left":
-            if (message.payload.users) {
-              setConnectedUsers(message.payload.users);
-            }
-            break;
-          case "drawing_start":
-          case "drawing_end":
-            if (message.payload.users) {
-              setConnectedUsers(message.payload.users);
-            }
-            break;
-          case "chat":
-            console.log("Received chat message:", message.payload.chatMessage);
-            if (message.payload.chatMessage) {
-              setChatMessages((prev) => [...prev, message.payload.chatMessage!]);
-              if (!showChatRef.current) {
-                setUnreadChatCount((prev) => prev + 1);
-              }
-            }
-            break;
-        }
-      } catch (error) {
-        console.error("Error parsing message:", error);
-      }
-    };
-
-    return () => {
-      if (socketRef.current) {
-        socketRef.current.close();
-      }
-    };
-  }, [
-    roomId,
-    user?.name,
-    user?.photo,
-    isAuthLoading,
-    addShape,
-    updateShape,
-    deleteShape,
-    clearCanvas,
-    setShapes,
-  ]);
-  const handleAddShape = useCallback(
-    (shape: Shape) => {
-      addShape(shape);
-
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        const message: DrawMessage = {
-          name: user?.name || "Anonymous",
-          type: "draw",
-          roomId: roomId,
-          payload: {
-            shape,
-            timestamp: Date.now(),
-          },
-        };
-        socketRef.current.send(JSON.stringify(message));
-      }
-
-      if (canvasState.tool !== "select" && canvasState.tool !== "hand" && canvasState.tool !== "eraser") {
-        setTool("select");
-      }
-    },
-    [addShape, roomId, user?.name, canvasState.tool, setTool]
-  );
-  const handleDeleteShape = useCallback(
-    (shapeId: string) => {
-      deleteShape(shapeId);
-
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        const message: DrawMessage = {
-          name: user?.name || "Anonymous",
-          type: "delete",
-          roomId: roomId,
-          payload: {
-            shapeId,
-            timestamp: Date.now(),
-          },
-        };
-        socketRef.current.send(JSON.stringify(message));
-      }
-    },
-    [deleteShape, roomId, user?.name]
-  );
-
-  const handleUpdateShape = useCallback(
-    (shapeId: string, updates: Partial<Shape>) => {
-      updateShape(shapeId, updates);
-
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        const updatedShape = canvasState.shapes.find((s) => s.id === shapeId);
-        if (updatedShape) {
-          const message: DrawMessage = {
-            name: user?.name || "Anonymous",
-            type: "update",
-            roomId: roomId,
-            payload: {
-              shape: { ...updatedShape, ...updates } as Shape,
-              timestamp: Date.now(),
-            },
-          };
-          socketRef.current.send(JSON.stringify(message));
-        }
-      }
-    },
-    [updateShape, roomId, user?.name, canvasState.shapes]
-  );
-
-  const handleClearCanvas = useCallback(() => {
-    clearCanvas();
-
-    if (socketRef.current?.readyState === WebSocket.OPEN) {
-      const message: DrawMessage = {
-        name: user?.name || "Anonymous",
-        type: "clear",
-        roomId: roomId,
-        payload: {
-          timestamp: Date.now(),
-        },
-      };
-      socketRef.current.send(JSON.stringify(message));
-    }
-  }, [clearCanvas, roomId, user?.name]);
-
-  const sendDrawingStart = useCallback(() => {
-    if (socketRef.current?.readyState === WebSocket.OPEN) {
-      socketRef.current.send(
-        JSON.stringify({
-          name: user?.name || "Anonymous",
-          type: "drawing_start",
-          roomId: roomId,
-          payload: {},
-        })
-      );
-    }
-  }, [roomId, user?.name]);
-
-  const sendDrawingEnd = useCallback(() => {
-    if (socketRef.current?.readyState === WebSocket.OPEN) {
-      socketRef.current.send(
-        JSON.stringify({
-          name: user?.name || "Anonymous",
-          type: "drawing_end",
-          roomId: roomId,
-          payload: {},
-        })
-      );
-    }
-  }, [roomId, user?.name]);
-
-  const sendChatMessage = useCallback(
-    (message: string) => {
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(
-          JSON.stringify({
-            name: user?.name || "Anonymous",
-            type: "chat",
-            roomId: roomId,
-            payload: { message },
-          })
-        );
-      }
-    },
-    [roomId, user?.name]
-  );
-
-  const toggleChat = useCallback((open: boolean) => {
-    setShowChat(open);
-    showChatRef.current = open;
-    if (open) {
-      setUnreadChatCount(0);
-    }
+  const toggleTheme = useCallback(() => setDark((d) => !d), []);
+  const toggleChat = useCallback(() => {
+    setChatOpen((open) => !open);
+    setUnread(0);
   }, []);
+  const sendChat = useCallback((message: string) => sendVolatile({ type: "chat", message }), [sendVolatile]);
 
-  const handleStartDrawing = useCallback(
-    (point: { x: number; y: number }) => {
-      startDrawing(point);
-      sendDrawingStart();
-    },
-    [startDrawing, sendDrawingStart]
-  );
+  if (status === "room_not_found") {
+    return (
+      <BoardMessage
+        title={`There's no room ${roomId}`}
+        body="Check the code with whoever invited you, or start a new room of your own."
+        action={{ href: "/rooms", label: "Go to rooms" }}
+      />
+    );
+  }
 
-  const handleFinishDrawing = useCallback(() => {
-    finishDrawing();
-    sendDrawingEnd();
-  }, [finishDrawing, sendDrawingEnd]);
+  const showProperties = selection.length > 0 || DRAWING_TOOLS.has(tool);
+  const ready = status === "connected" || status === "reconnecting";
+  let dotGap = DOT_GAP * view.zoom;
+  while (dotGap < 12) dotGap *= 2;
 
   return (
-    <div className="bg-canvas-background relative h-screen w-screen overflow-hidden">
-      <DrawingCanvas
-        shapes={canvasState.shapes}
-        currentShape={drawingState.currentShape}
-        tool={canvasState.tool}
-        zoom={canvasState.zoom}
-        pan={canvasState.pan}
-        strokeColor={canvasState.strokeColor}
-        strokeWidth={canvasState.strokeWidth}
-        fillColor={canvasState.fillColor}
-        opacity={canvasState.opacity}
-        textSize={textSize}
-        selectedIds={canvasState.selectedIds}
-        onStartDrawing={handleStartDrawing}
-        onUpdateDrawing={updateDrawing}
-        onFinishDrawing={handleFinishDrawing}
-        onAddShape={handleAddShape}
-        onUpdateShape={handleUpdateShape}
-        onSelectShape={selectShape}
-        onSetSelection={setSelection}
-        onSetLiveShapes={setLiveShapes}
-        onCommitShapes={setShapes}
-        onDeselectAll={deselectAll}
-        onDeleteShape={handleDeleteShape}
-        onPanChange={setPan}
-        onSetZoom={setZoom}
-        isDrawing={drawingState.isDrawing}
-        startPoint={drawingState.startPoint}
-      />
+    <HintProvider delay={400}>
+      <main className="fixed inset-0 overflow-hidden bg-board text-board-ink">
+        <div
+          aria-hidden="true"
+          className="absolute inset-0"
+          style={{
+            backgroundImage: "radial-gradient(var(--board-dot) 1px, transparent 1.2px)",
+            backgroundSize: `${dotGap}px ${dotGap}px`,
+            backgroundPosition: `${view.pan.x}px ${view.pan.y}px`,
+          }}
+        />
 
-      <div className="pointer-events-none absolute left-4 right-4 top-4 z-10">
-        <div className="pointer-events-auto absolute left-0">
-          <button
-            type="button"
-            onClick={() => setShowControls(!showControls)}
-            className="border-canvas-border bg-canvas-toolbar text-canvas-foreground hover:bg-canvas-hover flex h-8 w-8 items-center justify-center rounded-lg border shadow-lg">
-            {showControls ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeft className="h-4 w-4" />}
-          </button>
-        </div>
-
-        <div className="pointer-events-auto flex justify-center">
-          <div className="flex flex-col items-center gap-3">
-            <Toolbar currentTool={canvasState.tool} onToolChange={setTool} />
-            <CanvasHint />
-          </div>
-        </div>
-
-        <div className="pointer-events-auto absolute right-0 top-0 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => toggleChat(!showChat)}
-            className="border-canvas-border bg-canvas-toolbar text-canvas-foreground hover:bg-canvas-hover relative flex h-8 w-8 items-center justify-center rounded-lg border shadow-lg">
-            <MessageCircle className="h-4 w-4" />
-            {unreadChatCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-500 px-1 text-[10px] font-medium text-white">
-                {unreadChatCount > 99 ? "99+" : unreadChatCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPresence(!showPresence)}
-            className="border-canvas-border bg-canvas-toolbar text-canvas-foreground hover:bg-canvas-hover flex h-8 w-8 items-center justify-center rounded-lg border shadow-lg">
-            {showPresence ? <PanelRightClose className="h-4 w-4" /> : <PanelRight className="h-4 w-4" />}
-          </button>
-          <CanvasHeader roomId={roomId} isConnected={isConnected} connectedUsers={connectedUsers.length} />
-        </div>
-      </div>
-
-      {showControls && (
-        <div className="pointer-events-none absolute left-4 top-20 z-10">
-          <div className="bg-canvas-toolbar border-canvas-border text-canvas-foreground pointer-events-auto w-56 rounded-xl border shadow-xl">
-            <div className="border-canvas-border flex items-center justify-between border-b px-4 py-3">
-              <span className="text-sm font-semibold">Controls</span>
-            </div>
-            <div className="space-y-4 px-4 py-3 text-sm">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-canvas-foreground/90 font-medium">Stroke</span>
-                  <span className="text-canvas-muted-foreground text-xs">{strokeSize}px</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    className="border-canvas-border bg-canvas-muted text-canvas-foreground hover:bg-canvas-hover h-8 w-8 rounded-lg border text-sm font-semibold"
-                    onClick={() => setStrokeSize((s) => Math.max(1, s - 1))}>
-                    –
-                  </button>
-                  <div className="border-canvas-border bg-canvas-muted text-canvas-muted-foreground flex-1 rounded-lg border px-3 py-1.5 text-center text-xs">
-                    {strokeSize}px
-                  </div>
-                  <button
-                    type="button"
-                    className="border-canvas-border bg-canvas-muted text-canvas-foreground hover:bg-canvas-hover h-8 w-8 rounded-lg border text-sm font-semibold"
-                    onClick={() => setStrokeSize((s) => Math.min(24, s + 1))}>
-                    +
-                  </button>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-canvas-foreground/90 font-medium">Color</span>
-                </div>
-                <div className="grid grid-cols-7 gap-1.5">
-                  {STROKE_COLORS.map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => {
-                        setStrokeColor(color);
-                        if (canvasState.selectedIds.length > 0) {
-                          updateSelectedShapes({ strokeColor: color });
-                        }
-                      }}
-                      className={`h-6 w-6 rounded-md border-2 transition-all ${
-                        canvasState.strokeColor === color
-                          ? "border-canvas-foreground scale-110"
-                          : "hover:border-canvas-foreground/50 border-transparent"
-                      }`}
-                      style={{ backgroundColor: color }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-canvas-foreground/90 font-medium">Text Size</span>
-                </div>
-                <div className="flex gap-1">
-                  {(["xs", "md", "lg", "xxl"] as const).map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => setTextSize(size)}
-                      className={`flex-1 rounded-lg border px-2 py-1.5 text-xs font-medium uppercase transition-all ${
-                        textSize === size
-                          ? "border-canvas-foreground bg-canvas-foreground text-canvas-toolbar"
-                          : "border-canvas-border bg-canvas-muted text-canvas-muted-foreground hover:bg-canvas-hover"
-                      }`}>
-                      {size}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      <div className="pointer-events-none absolute bottom-4 left-4 z-10">
-        <div className="pointer-events-auto">
-          <ZoomControls
-            zoom={canvasState.zoom}
-            onZoomIn={zoomIn}
-            onZoomOut={zoomOut}
-            onResetZoom={resetZoom}
-            onUndo={undo}
-            onRedo={redo}
-            canUndo={canUndo}
-            canRedo={canRedo}
+        <div className="absolute inset-0" style={dark ? DARK_CANVAS : undefined}>
+          <DrawingCanvas
+            shapes={shapes}
+            selectedIds={selectedIds}
+            tool={tool}
+            style={style}
+            view={view}
+            live={live}
+            onViewChange={setView}
+            onCommit={commit}
+            onSelect={setSelectedIds}
+            onToolChange={setTool}
+            onPreview={onPreview}
+            onCursor={onCursor}
           />
         </div>
-      </div>
 
-      <div className="pointer-events-none absolute bottom-4 right-4 z-10">
-        <div className="pointer-events-auto">
-          <CanvasFooter />
-        </div>
-      </div>
-
-      {showPresence && (
-        <div className="pointer-events-none absolute right-4 top-20 z-10">
-          <div className="bg-canvas-toolbar border-canvas-border text-canvas-foreground pointer-events-auto w-56 rounded-xl border shadow-xl">
-            <div className="border-canvas-border flex items-center justify-between border-b px-4 py-3">
-              <span className="text-sm font-semibold">People</span>
-              <span className="bg-canvas-muted flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-medium">
-                {connectedUsers.length}
-              </span>
-            </div>
-            <div className="max-h-64 overflow-y-auto px-2 py-2">
-              {connectedUsers.length === 0 ? (
-                <div className="text-canvas-muted-foreground px-2 py-3 text-center text-xs">
-                  No one else is here yet
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  {connectedUsers.map((u) => (
-                    <div
-                      key={u.id}
-                      className="hover:bg-canvas-hover flex items-center gap-3 rounded-lg px-2 py-2">
-                      {u.photo ? (
-                        <img
-                          src={u.photo}
-                          alt={u.name}
-                          className="h-8 w-8 rounded-full object-cover"
-                          onError={(e) => {
-                            e.currentTarget.style.display = "none";
-                            e.currentTarget.nextElementSibling?.classList.remove("hidden");
-                          }}
-                        />
-                      ) : null}
-                      <div
-                        className={`text-canvas-foreground flex h-8 w-8 items-center justify-center rounded-full bg-neutral-600 text-xs font-semibold ${u.photo ? "hidden" : ""}`}>
-                        {u.name.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-canvas-foreground/90 truncate text-sm font-medium">
-                            {u.name}
-                            {currentUser?.id === u.id && (
-                              <span className="text-canvas-muted-foreground ml-1 text-xs">(you)</span>
-                            )}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs">
-                          {u.isDrawing ? (
-                            <>
-                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                              <span className="text-emerald-400">Drawing</span>
-                            </>
-                          ) : (
-                            <>
-                              <span className="bg-canvas-muted-foreground/50 h-1.5 w-1.5 rounded-full" />
-                              <span className="text-canvas-muted-foreground">Idle</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="border-canvas-border border-t px-4 py-2">
-              <div className="flex items-center gap-2 text-xs">
-                <span className={`h-2 w-2 rounded-full ${isConnected ? "bg-emerald-400" : "bg-rose-400"}`} />
-                <span className="text-canvas-muted-foreground">
-                  {isConnected ? "Connected" : "Disconnected"}
-                </span>
-              </div>
-            </div>
+        {ready && shapes.length === 0 && <WelcomeHint roomId={roomId} />}
+        {!ready && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-board-mute">
+            Joining room {roomId}
           </div>
-        </div>
-      )}
+        )}
 
-      {showChat && (
-        <div
-          className="pointer-events-none absolute right-4 z-10"
-          style={{ top: showPresence ? "340px" : "80px" }}>
-          <div className="pointer-events-auto">
-            <ChatSidebar
-              messages={chatMessages}
-              currentUserId={currentUser?.id ?? null}
-              onSendMessage={sendChatMessage}
-              isConnected={isConnected}
-              isOpen={showChat}
-              onClose={() => toggleChat(false)}
-              unreadCount={unreadChatCount}
+        <div className="absolute top-3 left-3 sm:top-4 sm:left-4">
+          <BoardMenu
+            canClear={shapes.length > 0}
+            dark={dark}
+            onToggleTheme={toggleTheme}
+            onCopyLink={copyLink}
+            onExport={exportImage}
+            onClear={clearBoard}
+            onShortcuts={() => setHelpOpen(true)}
+            onLeave={() => router.push("/rooms")}
+          />
+        </div>
+
+        <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 flex-col-reverse items-center gap-2 sm:top-4 sm:bottom-auto sm:flex-col">
+          <div className="relative">
+            <Toolbar tool={tool} onChange={setTool} />
+            {ready && shapes.length === 0 && <ToolHint />}
+          </div>
+          {status === "reconnecting" && <ReconnectingBanner />}
+        </div>
+
+        <div className="absolute top-3 right-3 sm:top-4 sm:right-4">
+          <RoomBar
+            roomId={roomId}
+            users={users}
+            selfId={selfId}
+            chatOpen={chatOpen}
+            unread={unread}
+            onToggleChat={toggleChat}
+          />
+        </div>
+
+        {showProperties && (
+          <div className="absolute top-16 left-3 max-h-[calc(100vh-9rem)] [scrollbar-width:thin] [scrollbar-color:#2A2D33_transparent] overflow-y-auto rounded-xl sm:top-[4.5rem] sm:left-4">
+            <PropertiesPanel
+              tool={tool}
+              selection={selection}
+              style={style}
+              onChange={changeStyle}
+              onLayer={reorder}
+              onDuplicate={duplicateSelection}
+              onDelete={deleteSelection}
             />
           </div>
+        )}
+
+        <div className="absolute bottom-4 left-4 hidden sm:block">
+          <ZoomControls
+            zoom={view.zoom}
+            canUndo={board.canUndo}
+            canRedo={board.canRedo}
+            onZoomBy={zoomBy}
+            onReset={resetZoom}
+            onUndo={undo}
+            onRedo={redo}
+          />
         </div>
-      )}
-    </div>
+
+        {chatOpen && (
+          <div className="absolute inset-x-3 top-16 bottom-20 sm:inset-x-auto sm:top-[4.5rem] sm:right-4 sm:bottom-4 sm:w-80">
+            <ChatPanel messages={chat} selfId={selfId} onSend={sendChat} onClose={toggleChat} />
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="island absolute bottom-20 left-1/2 -translate-x-1/2 px-4 py-2 text-sm text-board-ink sm:bottom-4">
+            {notice}
+          </div>
+        )}
+
+        <ShortcutsDialog open={helpOpen} onOpenChange={setHelpOpen} />
+      </main>
+    </HintProvider>
   );
 }

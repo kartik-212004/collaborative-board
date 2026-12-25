@@ -1,35 +1,24 @@
 import axios from "axios";
 
-const api = axios.create({
-  baseURL: "/api",
-});
+const AUTH_KEYS = ["authToken", "userEmail", "userName", "userId", "userPhoto"];
 
-api.interceptors.request.use(
-  (config) => {
-    if (typeof window !== "undefined") {
-      const token = localStorage.getItem("authToken");
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
-    }
-    return config;
-  },
-  (error) => {
-    return Promise.reject(error);
+const api = axios.create({ baseURL: "/api" });
+
+api.interceptors.request.use((config) => {
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("authToken");
+    if (token) config.headers.Authorization = `Bearer ${token}`;
   }
-);
+  return config;
+});
 
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("authToken");
-        localStorage.removeItem("userEmail");
-        localStorage.removeItem("userName");
-        localStorage.removeItem("userId");
-        window.location.href = "/signin";
-      }
+    if (error.response?.status === 401 && typeof window !== "undefined") {
+      for (const key of AUTH_KEYS) localStorage.removeItem(key);
+      const next = window.location.pathname + window.location.search;
+      window.location.href = `/signin?next=${encodeURIComponent(next)}`;
     }
     return Promise.reject(error);
   }

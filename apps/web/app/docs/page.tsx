@@ -22,8 +22,6 @@ import {
   Eraser,
 } from "lucide-react";
 
-import Logo from "@/modules/home/logo";
-
 // ─── Docs Navbar ───────────────────────────────────────────────────────────────
 function DocsNavbar() {
   return (
@@ -87,7 +85,7 @@ function DocTable({ headers, rows }: { headers: string[]; rows: (string | React.
         <thead>
           <tr className="border-b border-gray-200">
             {headers.map((h, i) => (
-              <th key={i} className="pb-3 pr-6 font-semibold text-gray-900">
+              <th key={i} className="pr-6 pb-3 font-semibold text-gray-900">
                 {h}
               </th>
             ))}
@@ -136,7 +134,7 @@ function Code({ children }: { children: React.ReactNode }) {
 
 // ─── Subsection Title ──────────────────────────────────────────────────────────
 function SubTitle({ children }: { children: React.ReactNode }) {
-  return <h3 className="mb-3 mt-6 text-lg font-bold text-gray-900 dark:text-gray-100">{children}</h3>;
+  return <h3 className="mt-6 mb-3 text-lg font-bold text-gray-900 dark:text-gray-100">{children}</h3>;
 }
 
 // ─── Main Docs Page ────────────────────────────────────────────────────────────
@@ -150,7 +148,7 @@ export default function DocsPage() {
         <div className="mx-auto max-w-3xl text-center">
           <h1 className="mb-4 text-4xl font-black tracking-tight text-gray-900 sm:text-5xl dark:text-gray-100">
             CollabDraw{" "}
-            <span className="font-light italic text-gray-400 dark:text-gray-500">Documentation</span>
+            <span className="font-light text-gray-400 italic dark:text-gray-500">Documentation</span>
           </h1>
           <p className="font-mono text-sm leading-relaxed text-gray-500 sm:text-base dark:text-gray-400">
             Explore the technical architecture and implementation details of a
@@ -174,7 +172,7 @@ export default function DocsPage() {
             />
           </div>
           <p className="mt-4 text-sm leading-relaxed text-gray-600 dark:text-gray-400">
-            The system follows a monorepo architecture with two apps — a Next.js 15 frontend handling UI,
+            The system follows a monorepo architecture with two apps — a Next.js 16 frontend handling UI,
             authentication and API routes, and a standalone WebSocket server for real-time canvas
             collaboration. Both apps share a PostgreSQL database via Prisma ORM, and communicate through
             WebSocket connections for live drawing synchronization.
@@ -199,7 +197,7 @@ export default function DocsPage() {
                   {[
                     {
                       name: "apps/web",
-                      desc: "Next.js 15 frontend + API routes",
+                      desc: "Next.js 16 frontend + API routes",
                       port: "3000",
                       icon: Globe,
                     },
@@ -239,7 +237,6 @@ export default function DocsPage() {
                       name: "@repo/prisma",
                       desc: "Prisma client, schema & migrations",
                     },
-                    { name: "@repo/zod", desc: "Shared Zod validation schemas" },
                     {
                       name: "@repo/typescript-config",
                       desc: "Shared TypeScript configs",
@@ -248,7 +245,6 @@ export default function DocsPage() {
                       name: "@repo/eslint-config",
                       desc: "Shared ESLint configs",
                     },
-                    { name: "@repo/ui", desc: "Shared UI components" },
                   ].map((pkg) => (
                     <div
                       key={pkg.name}
@@ -409,13 +405,13 @@ export default function DocsPage() {
                   <span key="l2" className="font-medium text-gray-900 dark:text-gray-100">
                     Frontend
                   </span>,
-                  "Next.js 15 (App Router), React 19, Tailwind CSS",
+                  "Next.js 16 (App Router), React 19, Tailwind CSS",
                 ],
                 [
                   <span key="l3" className="font-medium text-gray-900 dark:text-gray-100">
                     UI Components
                   </span>,
-                  "Radix UI, Lucide icons, shadcn/ui",
+                  "Base UI, Lucide icons, shadcn/ui",
                 ],
                 [
                   <span key="l4" className="font-medium text-gray-900 dark:text-gray-100">
@@ -489,19 +485,14 @@ cd collaborative-board`}</CodeBlock>
             <div>
               <SubTitle>3. Set up environment variables</SubTitle>
               <p className="mb-2 text-sm text-gray-600 dark:text-gray-400">
-                Create a <Code>.env</Code> file in the root:
+                Copy the example file and set a real <Code>SECRET_KEY</Code>:
               </p>
-              <CodeBlock title=".env">{`DATABASE_URL="postgresql://user:password@localhost:5432/db"
-SECRET_KEY="your-secret-key"
-NODE_ENV=development
-WEBSOCKET_PORT=8080
-NEXT_PUBLIC_HTTP_BACKEND_URL=http://localhost:3001
-NEXT_PUBLIC_WS_URL=ws://localhost:8080`}</CodeBlock>
+              <CodeBlock title="bash">{`cp .env.example .env`}</CodeBlock>
             </div>
 
             <div>
               <SubTitle>4. Start the database</SubTitle>
-              <CodeBlock title="bash">{`docker compose up -d`}</CodeBlock>
+              <CodeBlock title="bash">{`docker compose up -d database`}</CodeBlock>
             </div>
 
             <div>
